@@ -2,6 +2,7 @@
 
 from unittest.mock import patch
 import pytest
+from typing import Any
 from src.rag_pipeline import SAFE_FALLBACK, answer_query
 from src.retriever import Evidence, RetrievalResult
 

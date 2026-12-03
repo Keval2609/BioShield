@@ -60,7 +60,7 @@ def format_error_message(exc: Exception) -> str:
     if "api key" in error_text or "401" in error_text or "unauthorized" in error_text:
         return (
             "Authentication failed for the LLM service. "
-            "Please verify that `GRANITE_API_KEY` is provided in `.env` if using a secured enterprise endpoint."
+            "Please verify that `GROQ_API_KEY` is provided in `.env` or Streamlit secrets."
         )
 
     if (

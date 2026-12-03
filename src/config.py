@@ -47,3 +47,15 @@ DATA_SECONDARY_DIR = Path(get_config_val("DATA_SECONDARY_DIR", str(PROJECT_ROOT 
 
 # Collection Name in ChromaDB
 CHROMA_COLLECTION_NAME = "agricultural_advisory"
+
+
+def validate_config() -> None:
+    """Validate required configuration values on startup."""
+    if LLM_PROVIDER == "groq" and not GROQ_MODEL.strip():
+        raise ValueError(
+            "GROQ_MODEL must be set when LLM_PROVIDER=groq. "
+            "Please configure GROQ_MODEL in your .env file or Streamlit secrets."
+        )
+
+
+validate_config()

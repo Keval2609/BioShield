@@ -48,8 +48,14 @@ def test_ollama_provider_successful_generation():
 # --- GroqProvider Tests ---
 
 def test_groq_provider_requires_api_key():
-    client = GroqProvider(api_key="")
+    client = GroqProvider(api_key="", model="llama-3.1-8b-instant")
     with pytest.raises(ValueError, match="GROQ_API_KEY is not set"):
+        client.generate([{"role": "user", "content": "hello"}])
+
+
+def test_groq_provider_requires_model():
+    client = GroqProvider(api_key="mock-key", model="")
+    with pytest.raises(ValueError, match="GROQ_MODEL is not set"):
         client.generate([{"role": "user", "content": "hello"}])
 
 

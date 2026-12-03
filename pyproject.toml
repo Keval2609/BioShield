@@ -1,0 +1,19 @@
+[project]
+name = "bioshield"
+version = "0.1.0"
+description = "BioShield AI — Natural Farming Pest Advisory Assistant"
+requires-python = ">=3.11"
+dependencies = [
+    "streamlit>=1.30.0",
+    "chromadb>=0.4.22",
+    "sentence-transformers>=2.2.2",
+    "pypdf>=3.17.0",
+    "python-dotenv>=1.0.0",
+    "requests>=2.31.0",
+    "torchvision>=0.15.0",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0.0",
+]

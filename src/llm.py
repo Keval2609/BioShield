@@ -76,6 +76,10 @@ class GroqProvider:
             raise ValueError(
                 "GROQ_API_KEY is not set. Please configure GROQ_API_KEY in your .env file or Streamlit secrets."
             )
+        if not str(self.model).strip():
+            raise ValueError(
+                "GROQ_MODEL is not set. Please configure GROQ_MODEL in your .env file or Streamlit secrets."
+            )
 
         endpoint = "https://api.groq.com/openai/v1/chat/completions"
         headers = {

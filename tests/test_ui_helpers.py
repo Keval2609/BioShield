@@ -49,6 +49,15 @@ def test_format_error_message_handles_json_decode_error():
     assert "Traceback" not in msg
 
 
+def test_format_error_message_handles_auth_error():
+    """Verify 401/auth errors guide users to GROQ_API_KEY."""
+    exc = RuntimeError("Groq API returned HTTP 401: Unauthorized")
+    msg = format_error_message(exc)
+    assert "GROQ_API_KEY" in msg
+    assert "GRANITE_API_KEY" not in msg
+    assert "Traceback" not in msg
+
+
 def test_format_error_message_handles_chroma_or_empty_kb():
     """Verify missing or empty knowledge base returns helpful ingestion command."""
     exc = FileNotFoundError("Knowledge base directory does not exist or collection is empty")
