@@ -1,18 +1,17 @@
 """Ingestion pipeline for agricultural documents into ChromaDB."""
 
 import logging
-import os
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import List, Optional, Tuple
 import chromadb
 from chromadb.config import Settings
 
 from src import config
-from src.chunking import Chunk, clean_text, chunk_page_text
+from src.chunking import clean_text, chunk_page_text
 from src.document_catalog import (
     CORE_DOCUMENTS,
     get_document_metadata,
-    is_core_document,
 )
 from src.embeddings import embed_texts
 
@@ -68,6 +67,12 @@ def get_chroma_client(persist_path: str) -> chromadb.ClientAPI:
     )
 
 
+@dataclass(frozen=True)
+class IngestionResult:
+    new_chunks: int
+    total_indexed_chunks: int
+
+
 def ingest_documents(
     resources_dir: Optional[Path] = None,
     persist_dir: Optional[Path] = None,
@@ -77,50 +82,25 @@ def ingest_documents(
     overlap: int = 50,
     max_pages: Optional[int] = None,
     embedding_model_name: Optional[str] = None,
-) -> int:
+) -> IngestionResult:
     """Read core documents, chunk page-by-page, embed, and store idempotently in ChromaDB.
     
     By default, only ingests the 5 CORE_DOCUMENTS.
-    Returns the total number of new chunks added.
+    Returns the number of new chunks and the final collection size.
     """
     res_path = resources_dir or config.CORE_RESOURCES_DIR
     persist_path = str(persist_dir or config.CHROMA_PERSIST_DIR)
     coll_name = collection_name or config.CHROMA_COLLECTION_NAME
 
-    if not res_path.exists():
-        logger.warning(f"Resources directory does not exist: {res_path}")
-        return 0
-
-    # Determine files to ingest: default to core documents
-    if target_files is not None:
-        files_to_process = [res_path / fname for fname in target_files if (res_path / fname).exists()]
-    else:
-        # Strictly ingest the 5 core documents by default
-        files_to_process = [res_path / fname for fname in CORE_DOCUMENTS.keys() if (res_path / fname).exists()]
-
+    names = CORE_DOCUMENTS if target_files is None else target_files
+    files_to_process = [res_path / name for name in names]
+    missing = [str(path) for path in files_to_process if not path.is_file()]
+    if missing:
+        raise FileNotFoundError("Missing ingestion inputs: " + ", ".join(missing))
     if not files_to_process:
-        logger.warning(f"No matching documents found in {res_path} to ingest.")
-        return 0
+        raise ValueError("No PDFs selected for ingestion")
 
-    logger.info(f"Connecting to ChromaDB at: {persist_path}")
-    client = get_chroma_client(persist_path)
-    collection = client.get_or_create_collection(
-        name=coll_name,
-        metadata={"hnsw:space": "cosine"},
-    )
-
-    # Fetch existing IDs to ensure idempotency
-    existing_count = collection.count()
-    existing_ids = set()
-    if existing_count > 0:
-        res = collection.get(include=[])
-        if res and "ids" in res:
-            existing_ids = set(res["ids"])
-
-    all_chunks: List[str] = []
-    all_metas: List[Dict[str, Any]] = []
-    all_ids: List[str] = []
-
+    pending = {}
     logger.info(f"Processing {len(files_to_process)} document(s)...")
     for file_path in files_to_process:
         doc_meta = get_document_metadata(file_path.name)
@@ -130,7 +110,10 @@ def ingest_documents(
         if max_pages is not None:
             pages = pages[:max_pages]
 
+        if not pages:
+            raise ValueError(f"No extractable pages in {file_path}")
 
+        has_chunks = False
         for page_num, page_text in pages:
             chunks = chunk_page_text(
                 page_text=page_text,
@@ -141,25 +124,34 @@ def ingest_documents(
             )
             for c_idx, chunk in enumerate(chunks):
                 chunk_id = f"{doc_id}_p{page_num}_c{c_idx}"
-                if chunk_id not in existing_ids:
-                    all_ids.append(chunk_id)
-                    all_chunks.append(chunk.text)
-                    # Sanitize metadata for ChromaDB (types: str, int, float, bool)
-                    sanitized_meta = {
-                        k: (str(v) if not isinstance(v, (str, int, float, bool)) else v)
-                        for k, v in chunk.metadata.items()
-                    }
-                    all_metas.append(sanitized_meta)
+                has_chunks = True
+                pending[chunk_id] = chunk
+        if not has_chunks:
+            raise ValueError(f"No indexable chunks in {file_path}")
+
+    client = get_chroma_client(persist_path)
+    collection = client.get_or_create_collection(name=coll_name, metadata={"hnsw:space": "cosine"})
+    existing_count = collection.count()
+    if existing_count:
+        for indexed_id in collection.get(include=[])["ids"]:
+            pending.pop(indexed_id, None)
+
+    all_ids = list(pending)
+    all_chunks = [chunk.text for chunk in pending.values()]
+    all_metas = [
+        {key: value if isinstance(value, (str, int, float, bool)) else str(value)
+         for key, value in chunk.metadata.items()}
+        for chunk in pending.values()
+    ]
 
     if not all_ids:
         logger.info(
             f"All documents already indexed in collection '{coll_name}' ({existing_count} total chunks). No new chunks to add."
         )
-        return 0
+        return IngestionResult(0, existing_count)
 
     logger.info(f"Generating embeddings for {len(all_chunks)} new chunks...")
     embeddings = embed_texts(all_chunks, embedding_model_name)
-
 
     # Ingest into ChromaDB in batches of 100
     batch_size = 100
@@ -176,6 +168,6 @@ def ingest_documents(
     logger.info(
         f"Successfully added {len(all_ids)} new chunk(s). Collection '{coll_name}' now contains {total_chunks} chunks."
     )
-    return len(all_ids)
+    return IngestionResult(len(all_ids), total_chunks)
 
 

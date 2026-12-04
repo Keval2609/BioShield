@@ -89,7 +89,10 @@ def check_kb_status(persist_path: Optional[Path] = None) -> Tuple[bool, int, str
     try:
         from src.retriever import ChromaRetriever
 
-        retriever = ChromaRetriever(persist_path=persist_path)
+        directory = Path(persist_path or config.CHROMA_PERSIST_DIR)
+        if not (directory / "chroma.sqlite3").is_file():
+            return False, 0, "ChromaDB index not found (run python ingest.py)"
+        retriever = ChromaRetriever(persist_directory=str(directory))
         collection = retriever._get_collection()
         if collection is not None:
             count = collection.count()

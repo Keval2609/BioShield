@@ -8,34 +8,12 @@ Streamlit Demonstration UI for responsible, document-grounded agricultural decis
 import streamlit as st
 
 from src import config
-from src.ingest import ingest_documents
 from src.rag_pipeline import answer_query
 from src.ui_helpers import (
     EXAMPLE_QUERIES,
     check_kb_status,
     format_error_message,
 )
-
-import os
-import sys
-
-# Auto-initialize Knowledge Base on startup if missing
-@st.cache_resource
-def initialize_kb_if_needed():
-    if "pytest" in sys.modules:
-        return
-    
-    # Check if core PDFs exist
-    pdf_dir = config.CORE_RESOURCES_DIR
-    if not os.path.exists(pdf_dir) or not any(f.endswith(".pdf") for f in os.listdir(pdf_dir)):
-        st.error(f"Missing core PDF documents in {pdf_dir}. Please place the required manuals before running.")
-        return
-
-    kb_available, kb_count, _ = check_kb_status()
-    if not kb_available or kb_count == 0:
-        ingest_documents()
-
-initialize_kb_if_needed()
 
 # Page configuration
 st.set_page_config(

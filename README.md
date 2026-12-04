@@ -204,7 +204,7 @@ SIMILARITY_THRESHOLD=0.35
 
 ### 1. Ingest Core Documents into Knowledge Base
 
-Run the idempotent knowledge base ingestion pipeline:
+Run ingestion as a separate batch before starting Streamlit. The UI reads the resulting index and displays recovery instructions if it is missing or empty.
 
 ```bash
 python ingest.py

@@ -7,7 +7,6 @@ page-aware and section-aware chunking and complete source traceability.
 Usage:
     python ingest.py
     python ingest.py --core-only
-    python ingest.py --dry-run
 """
 
 import argparse
@@ -88,7 +87,7 @@ def main():
         print(f"  {idx}. [{status}] {fname} ({meta['document_title']})")
     print("-" * 65)
 
-    num_added = ingest_documents(
+    result = ingest_documents(
         resources_dir=args.resources_dir,
         persist_dir=args.persist_dir,
         collection_name=args.collection,
@@ -97,7 +96,7 @@ def main():
     )
 
     print("-" * 65)
-    print(f"Ingestion completed. {num_added} new chunks indexed.")
+    print(f"Ingestion completed. new_chunks={result.new_chunks}, total_indexed_chunks={result.total_indexed_chunks}")
     print("=" * 65)
 
 

@@ -66,7 +66,7 @@ def test_format_error_message_handles_chroma_or_empty_kb():
     assert "Traceback" not in msg
 
 
-def test_check_kb_status_returns_counts():
+def test_check_kb_status_returns_counts(tmp_path):
     """Verify check_kb_status safely queries collection count."""
     with patch("src.retriever.ChromaRetriever") as mock_retriever_cls:
         mock_instance = MagicMock()
@@ -75,7 +75,9 @@ def test_check_kb_status_returns_counts():
         mock_instance._get_collection.return_value = mock_coll
         mock_retriever_cls.return_value = mock_instance
 
-        is_avail, count, msg = check_kb_status()
+        (tmp_path / "chroma.sqlite3").touch()
+        is_avail, count, msg = check_kb_status(tmp_path)
+        mock_retriever_cls.assert_called_once_with(persist_directory=str(tmp_path))
         assert is_avail is True
         assert count == 471
         assert "471 verified chunks" in msg

@@ -23,12 +23,17 @@ def mock_evidence():
     ]
 
 
-def test_app_ui_renders_initial_state():
+def test_app_ui_renders_initial_state(tmp_path, monkeypatch):
     """Verify Streamlit UI renders header, disclaimer, sidebar, inputs, and demo buttons without error."""
+    index = tmp_path / "index"
+    monkeypatch.setattr("src.config.CHROMA_PERSIST_DIR", index)
+    monkeypatch.setattr("src.config.CORE_RESOURCES_DIR", tmp_path / "missing")
     at = AppTest.from_file("../app.py", default_timeout=30)
     at.run()
 
     assert not at.exception
+    assert not index.exists()
+    assert any("python ingest.py" in item.value for item in at.sidebar.caption)
     # Verify title and subtitle in markdown
     markdown_texts = [str(m.value) for m in at.markdown]
     assert any("BioShield AI" in t for t in markdown_texts)
