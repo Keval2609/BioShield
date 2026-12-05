@@ -11,7 +11,7 @@ from src.advisory_schema import (
     InsufficientEvidenceOutput,
     parse_advisory_response,
 )
-from src.llm import OllamaProvider, GroqProvider
+from src.llm import InferenceUnavailable, OllamaProvider, GroqProvider
 from src.prompts import SYSTEM_PROMPT, build_user_prompt, format_evidence_context
 from src.retriever import ChromaRetriever, Evidence, has_sufficient_evidence
 
@@ -208,6 +208,8 @@ def answer_query(
         advisory_data["evidence_confidence"] = calibrated_confidence
         return StructuredAdvisoryResult(advisory_data, retrieved_evidence=filtered_evidence)
 
+    except InferenceUnavailable:
+        raise
     except Exception as exc:
         logger.error(f"Inference error during IBM Granite advisory generation: {exc}")
         # Safe fallback advisory on LLM failure, preserving verified sources

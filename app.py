@@ -3,17 +3,11 @@
 Streamlit Demonstration UI for responsible, document-grounded agricultural decision support.
 """
 
-
+from html import escape
 
 import streamlit as st
 
-from src import config
-from src.rag_pipeline import answer_query
-from src.ui_helpers import (
-    EXAMPLE_QUERIES,
-    check_kb_status,
-    format_error_message,
-)
+from src.ui_helpers import AdvisoryClientError, EXAMPLE_QUERIES, api_request
 
 # Page configuration
 st.set_page_config(
@@ -127,24 +121,22 @@ with st.sidebar:
 
     st.markdown("---")
     st.subheader("System Status")
-    kb_available, kb_count, kb_msg = check_kb_status()
-    if kb_available:
-        st.success(f"📚 Knowledge Base: {kb_count} Chunks Indexed")
-    else:
-        st.warning(f"📚 Knowledge Base: {kb_msg}")
-        st.caption("Run `python ingest.py` in your terminal to index the core manuals.")
-
-    st.info(f"🤖 LLM Provider: `{config.LLM_PROVIDER.upper()}`")
-    if config.LLM_PROVIDER == "groq":
-        if config.GROQ_API_KEY:
-            st.caption(f"Model: {config.GROQ_MODEL}")
+    try:
+        api_url = st.secrets.get("ADVISORY_API_URL", "")
+        api_token = st.secrets.get("ADVISORY_API_TOKEN", "")
+    except FileNotFoundError:
+        api_url = api_token = ""
+    default_threshold = 0.35
+    try:
+        health = api_request(api_url, "/readyz")
+        default_threshold = health.get("default_threshold", default_threshold)
+        if health["ready"]:
+            st.success(f"Knowledge base: {health['indexed_chunks']} chunks indexed")
         else:
-            st.warning("⚠️ Groq API Key Not Configured")
-    else:
-        if config.OLLAMA_BASE_URL:
-            st.caption(f"Model: {config.OLLAMA_MODEL}")
-        else:
-            st.warning("⚠️ Ollama Endpoint Not Configured")
+            st.warning("The advisory service is preparing or unavailable. Try again shortly.")
+        st.caption(f"Provider: {health['provider']} · Model: {health['model']}")
+    except AdvisoryClientError as exc:
+        st.warning(str(exc))
 
 
 # -----------------------------------------------------------------------------
@@ -162,9 +154,6 @@ st.markdown(
     "</div>",
     unsafe_allow_html=True,
 )
-
-if config.LLM_PROVIDER == "ollama" and "granite" in config.OLLAMA_MODEL.lower():
-    st.markdown("<div class='intro-box' style='margin-top: -15px;'><small>Powered locally by IBM Granite through Ollama.</small></div>", unsafe_allow_html=True)
 
 st.warning(
     "⚠️ **Important Disclaimer:** BioShield AI is an agricultural information and decision-support prototype, "
@@ -239,9 +228,9 @@ with st.form("inquiry_form"):
         )
         threshold_input = st.slider(
             "🎯 Retrieval Similarity Threshold (Cosine Distance):",
-            min_value=0.15,
-            max_value=0.60,
-            value=float(config.SIMILARITY_THRESHOLD),
+            min_value=min(0.15, default_threshold),
+            max_value=max(0.60, default_threshold),
+            value=default_threshold,
             step=0.05,
             help="Queries with nearest evidence distance above this threshold will safely refuse to answer.",
         )
@@ -267,23 +256,23 @@ if submitted:
     if not problem_input.strip() and not question_input.strip():
         st.warning("⚠️ Please provide an observed problem or enter a question to generate an advisory.")
     else:
-        with st.spinner("Retrieving verified agricultural evidence and consulting IBM Granite..."):
+        with st.spinner("Retrieving verified agricultural evidence and generating your advisory..."):
             try:
-                result = answer_query(
-                    query=question_input.strip() or problem_input.strip(),
-                    crop=crop_input.strip(),
-                    problem=problem_input.strip(),
-                    preference=approach_input,
-                    threshold=threshold_input,
-                )
+                result = api_request(api_url, "/v1/advisory", token=api_token, payload={
+                    "query": question_input.strip() or problem_input.strip(),
+                    "crop": crop_input.strip(),
+                    "problem": problem_input.strip(),
+                    "preference": approach_input,
+                    "threshold": threshold_input,
+                })
 
                 st.markdown("## 📋 Advisory Results")
 
-                if result.status == "LLM_ERROR":
+                if result["status"] == "LLM_ERROR":
                     st.error("❌ The system retrieved relevant evidence, but the language model could not generate the advisory. Please retry or consult the source documents directly.")
-                elif result.status == "INVALID_MODEL_OUTPUT":
+                elif result["status"] == "INVALID_MODEL_OUTPUT":
                     st.error("❌ The language model generated an invalid response that could not be parsed. Please retry.")
-                elif result.status == "INSUFFICIENT_EVIDENCE":
+                elif result["status"] == "INSUFFICIENT_EVIDENCE":
                     # Safe refusal when below evidence threshold
                     st.warning("⚠️ **I could not find sufficient verified information in the current knowledge base to answer this safely.**")
                     st.info("ℹ️ **Please consult a qualified agricultural expert or local agricultural extension service.**")
@@ -302,7 +291,7 @@ if submitted:
                     practices = result.get("evidence_based_practices", [])
                     if practices:
                         for p in practices:
-                            st.markdown(f"<div class='practice-card'>🌱 {p}</div>", unsafe_allow_html=True)
+                            st.markdown(f"<div class='practice-card'>🌱 {escape(p)}</div>", unsafe_allow_html=True)
                     else:
                         st.write("Refer to general preventive natural farming protocols.")
 
@@ -328,7 +317,7 @@ if submitted:
                             page_num = src.get("page", "N/A")
                             section_name = src.get("section", "General Advisory")
                             st.markdown(f"- 📄 **{doc_title}** — **Page:** {page_num} | **Section:** {section_name}")
-                        st.caption("*(Authoritative source citations verified directly against ChromaDB retrieval metadata)*")
+                        st.caption("*(Authoritative source citations verified directly against retrieval metadata)*")
                     else:
                         st.write("Core Natural Farming Knowledge Base.")
 
@@ -345,21 +334,23 @@ if submitted:
 
                     # 7. Limitations
                     st.markdown("### 7. Limitations")
-                    st.info(result.get("limitations") or "Advisory prototype for informational purposes only.")
+                    for limitation in result.get("limitations") or ["Advisory prototype for informational purposes only."]:
+                        st.info(limitation)
 
                 # Retrieved Evidence (Expandable Section for transparency)
-                if result.retrieved_evidence:
-                    with st.expander(f"📑 Retrieved Evidence ({len(result.retrieved_evidence)} chunks analyzed)"):
+                passages = result["retrieved_evidence"]
+                if passages:
+                    with st.expander(f"📑 Retrieved Evidence ({len(passages)} chunks analyzed)"):
                         st.caption("Direct text passages retrieved from ChromaDB vector store for grounding:")
-                        for idx, ev in enumerate(result.retrieved_evidence, start=1):
-                            st.markdown(f"**Evidence Chunk #{idx}** (Cosine Distance: `{ev.distance:.4f}`)")
-                            st.markdown(f"- **Document:** {ev.document_title}")
-                            st.markdown(f"- **Page:** {ev.page} | **Section:** {ev.section}")
-                            st.text(ev.text)
+                        for idx, ev in enumerate(passages, start=1):
+                            st.markdown(f"**Evidence Chunk #{idx}** (Cosine Distance: `{ev['distance']:.4f}`)")
+                            st.markdown(f"- **Document:** {ev['document_title']}")
+                            st.markdown(f"- **Page:** {ev['page']} | **Section:** {ev['section']}")
+                            st.text(ev["text"])
                             st.markdown("---")
 
-            except Exception as exc:
-                st.error(f"❌ {format_error_message(exc)}")
+            except AdvisoryClientError as exc:
+                st.error(f"❌ {exc}")
 
 # -----------------------------------------------------------------------------
 # Footer

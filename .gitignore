@@ -34,3 +34,4 @@ data/processed/*
 Thumbs.db
 docs/
 brag-output/
+.streamlit/secrets.toml

@@ -162,6 +162,10 @@ class ChromaRetriever:
                 return None
         return self._collection
 
+    def indexed_count(self) -> int:
+        collection = self._get_collection()
+        return collection.count() if collection is not None else 0
+
     def retrieve(self, query: str, top_k: Optional[int] = None, preference: str = "") -> RetrievalResult:
         """Embed the query and retrieve top_k evidence items from ChromaDB."""
         k = top_k if top_k is not None else config.TOP_K

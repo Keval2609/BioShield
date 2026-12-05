@@ -1,10 +1,8 @@
 """UI helper utilities, human-readable error formatting, and demo presets for BioShield AI."""
 
-import json
-from pathlib import Path
-from typing import Any, Dict, Optional, Tuple
+from typing import Dict
 
-from src import config
+import requests
 
 EXAMPLE_QUERIES: Dict[str, Dict[str, str]] = {
     "1. Sucking Pests (Natural Farming)": {
@@ -28,78 +26,40 @@ EXAMPLE_QUERIES: Dict[str, Dict[str, str]] = {
 }
 
 
-def format_error_message(exc: Exception) -> str:
-    """Translate low-level runtime exceptions into friendly, actionable guidance.
-    
-    Prevents raw Python stack traces from being displayed to agricultural users.
-    """
-    error_text = str(exc).lower()
-    exc_type = type(exc).__name__
-
-    if isinstance(exc, (ConnectionError, ConnectionRefusedError)) or "connection" in error_text or "10061" in error_text:
-        return (
-            "Unable to connect to the local inference service. "
-            "Please verify that your model server (such as Ollama or vLLM) is running and accessible, "
-            f"or ensure `OLLAMA_BASE_URL` ({getattr(config, 'OLLAMA_BASE_URL', 'not set')}) is properly configured in your `.env` file."
-        )
-
-    if isinstance(exc, TimeoutError) or "timed out" in error_text:
-        return (
-            "The advisory request timed out while waiting for Ollama to respond. "
-            "This can happen if the local LLM is compiling or system load is high. "
-            "Please try submitting your inquiry again."
-        )
-
-    if isinstance(exc, json.JSONDecodeError) or "malformed" in error_text:
-        return (
-            "The model response could not be parsed into the required structured advisory format. "
-            "BioShield AI enforces strict schema validation for agricultural safety. "
-            "Please refine your query or resubmit."
-        )
-
-    if "api key" in error_text or "401" in error_text or "unauthorized" in error_text:
-        return (
-            "Authentication failed for the LLM service. "
-            "Please verify that `GROQ_API_KEY` is provided in `.env` or Streamlit secrets."
-        )
-
-    if (
-        isinstance(exc, FileNotFoundError)
-        or "chroma" in error_text
-        or "collection" in error_text
-        or "empty" in error_text
-    ):
-        return (
-            "The agricultural knowledge base is currently unavailable or unindexed. "
-            "Please run `python ingest.py` in your terminal to extract and embed the core reference documents into ChromaDB."
-        )
-
-    return (
-        f"An unexpected error ({exc_type}) occurred while processing your advisory. "
-        "Please review your input or check the terminal output for configuration details."
-    )
+class AdvisoryClientError(Exception):
+    """An actionable message safe to display in Streamlit."""
 
 
-def check_kb_status(persist_path: Optional[Path] = None) -> Tuple[bool, int, str]:
-    """Check whether the ChromaDB knowledge base is accessible and count indexed chunks.
-    
-    Returns:
-        Tuple of (is_available: bool, chunk_count: int, message: str)
-    """
+def api_request(base_url, path, *, token=None, payload=None):
+    if not base_url or (payload is not None and not token):
+        raise AdvisoryClientError("Configure ADVISORY_API_URL and ADVISORY_API_TOKEN in Streamlit secrets.")
     try:
-        from src.retriever import ChromaRetriever
-
-        directory = Path(persist_path or config.CHROMA_PERSIST_DIR)
-        if not (directory / "chroma.sqlite3").is_file():
-            return False, 0, "ChromaDB index not found (run python ingest.py)"
-        retriever = ChromaRetriever(persist_directory=str(directory))
-        collection = retriever._get_collection()
-        if collection is not None:
-            count = collection.count()
-            if count > 0:
-                return True, count, f"{count} verified chunks indexed in ChromaDB"
-            return False, 0, "ChromaDB collection is empty (run python ingest.py)"
-    except Exception as exc:
-        return False, 0, f"ChromaDB not accessible: {exc}"
-
-    return False, 0, "ChromaDB collection not found (run python ingest.py)"
+        url = base_url.rstrip("/") + path
+        if payload is None:
+            response = requests.get(url, timeout=5, allow_redirects=False)
+        else:
+            response = requests.post(url, json=payload, headers={"Authorization": f"Bearer {token}"},
+                                     timeout=70, allow_redirects=False)
+        readiness_unavailable = payload is None and response.status_code == 503
+        if response.status_code != 200 and not readiness_unavailable:
+            messages = {
+                401: "Verify ADVISORY_API_TOKEN in Streamlit secrets.",
+                422: "Check the inquiry and threshold, then submit again.",
+                429: "The advisory quota is exhausted.",
+                503: "The advisory service is unavailable or busy. Try again shortly.",
+                504: "The advisory timed out. Try submitting again.",
+            }
+            message = messages.get(response.status_code, "Check the advisory API URL and service status.")
+            delay = response.headers.get("Retry-After", "")
+            if delay.isdigit():
+                message += f" Retry after {delay} seconds."
+            raise AdvisoryClientError(message)
+        data = response.json()
+        fields = ("ready", "indexed_chunks", "provider", "model") if payload is None else ("status", "retrieved_evidence")
+        if not isinstance(data, dict) or any(key not in data for key in fields):
+            raise AdvisoryClientError("The advisory API returned an incomplete response. Check its URL and version.")
+        return data
+    except requests.Timeout as exc:
+        raise AdvisoryClientError("The advisory API timed out. Please try again.") from exc
+    except (requests.RequestException, ValueError) as exc:
+        raise AdvisoryClientError("Check the advisory API URL and service availability.") from exc

@@ -50,7 +50,9 @@ flowchart TD
     Chunk --> Emb[sentence-transformers: all-MiniLM-L6-v2]
     Emb --> VDB[(ChromaDB Local Vector Store)]
 
-    User[Farmer / User Inquiry] --> QEmb[Query Embedding]
+    User[Streamlit UI] --> API[FastAPI advisory endpoint]
+    API --> Quota[(Redis rate limiter)]
+    API --> QEmb[Query Embedding]
     QEmb --> Ret[Similarity Search top_k=4]
     VDB --> Ret
 
@@ -67,6 +69,7 @@ flowchart TD
 
 - **Runtime:** Python 3.11
 - **User Interface:** Streamlit
+- **Advisory service:** FastAPI with Redis-compatible rate limiting
 - **Vector Database:** ChromaDB (local persistence, no external vector cloud needed)
 - **Embedding Model:** `sentence-transformers/all-MiniLM-L6-v2`
 - **Inference LLM:** Local (Ollama) or Cloud (Groq) Provider
@@ -168,7 +171,7 @@ source .venv/bin/activate
 ### Step 2: Install Dependencies
 
 ```bash
-pip install -r requirements.txt
+uv sync --locked --extra api --extra ingest --group dev
 ```
 
 ### Step 3: Configure Environment Variables
@@ -204,7 +207,7 @@ SIMILARITY_THRESHOLD=0.35
 
 ### 1. Ingest Core Documents into Knowledge Base
 
-Run ingestion as a separate batch before starting Streamlit. The UI reads the resulting index and displays recovery instructions if it is missing or empty.
+Run ingestion as a separate batch before starting Streamlit. The API reads the index. Its readiness endpoint returns HTTP 503 until indexed chunks are available.
 
 ```bash
 python ingest.py
@@ -217,26 +220,22 @@ This will:
 - Compute embeddings via `sentence-transformers/all-MiniLM-L6-v2`
 - Persist vectors into local `chroma_db/` idempotently (rerunning will add 0 duplicate chunks)
 
-### 2. Query via Python API (`src.rag`)
+### 2. Start the advisory API
 
-```python
-from src.rag import answer_query
+Configure a running Redis-compatible instance in `REDIS_URL` and set a random shared
+`ADVISORY_API_TOKEN` in the API environment or local `.env`. For hosted Redis,
+use the connection URL supplied by Render Key Value. Set the provider credentials
+on the API service. Start the API from your activated environment.
 
-# Query the grounded pipeline
-result = answer_query("How can I control stem borers in paddy using natural farming?")
-
-if result.evidence_status == "INSUFFICIENT_EVIDENCE":
-    print("Insufficient evidence:", result.get("message"))
-else:
-    print("Possible Issue:", result.get("possible_issue"))
-    print("Confidence:", result.get("confidence"))
-    print("Evidence-Based Practices:")
-    for practice in result.get("evidence_based_practices", []):
-        print(f" - {practice}")
-    print("Verified Sources:")
-    for src in result.get("sources", []):
-        print(f" - {src['title']} (p. {src['page']}, {src['section']})")
+```bash
+uvicorn src.api:app
 ```
+
+`GET /healthz` checks process liveness. `GET /readyz` reports embedding, index and
+limiter readiness. `POST /v1/advisory` accepts a bearer token and a JSON body
+with a required `query` and optional `crop`, `problem`, `preference` and
+cosine-distance `threshold`. See `/docs` for the response schema. Each credential
+can submit 30 requests in a rolling minute across replicas.
 
 ### 3. Structured Advisory Format
 
@@ -254,8 +253,8 @@ When evidence is sufficient, the output strictly adheres to:
       "section": "Pest Management Protocols"
     }
   ],
-  "confidence": "High | Medium | Low",
-  "limitations": "Prototype advisory notice with recommendation to consult KVK / local extension officers"
+  "evidence_confidence": "High | Medium | Low",
+  "limitations": ["Prototype advisory notice with recommendation to consult KVK / local extension officers"]
 }
 ```
 
@@ -265,13 +264,23 @@ If evidence distance exceeds `SIMILARITY_THRESHOLD`, the LLM is **not invoked**,
   "status": "INSUFFICIENT_EVIDENCE",
   "message": "No sufficiently verified natural farming practice was found in the core knowledge base for your inquiry. Please consult your local Krishi Vigyan Kendra (KVK) or agricultural extension officer for safe recommendations.",
   "sources": [],
-  "confidence": "Low"
+  "evidence_confidence": "Low"
 }
 ```
 
 ### 4. Launch the Streamlit Web Application
 
-Launch the interactive, responsible decision-support interface:
+Set these two values in local `.streamlit/secrets.toml`. Use the same keys
+in Community Cloud Secrets when switching to the hosted API.
+
+```toml
+ADVISORY_API_URL = "http://127.0.0.1:8000"
+ADVISORY_API_TOKEN = "<same token as the API>"
+```
+
+Community Cloud installs the default UI dependencies from the root `uv.lock`.
+For a dedicated UI environment use `uv sync --locked`. Launch Streamlit in
+a second terminal.
 
 ```bash
 streamlit run app.py

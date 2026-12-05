@@ -9,17 +9,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 load_dotenv(PROJECT_ROOT / ".env")
 
 def get_config_val(key: str, default: str = "") -> str:
-    """Safely retrieve configuration from env vars or Streamlit secrets."""
-    val = os.getenv(key)
-    if val is not None:
-        return val
-    try:
-        import streamlit as st
-        if key in st.secrets:
-            return st.secrets[key]
-    except Exception:
-        pass
-    return default
+    return os.environ.get(key, default)
 
 # LLM Configuration
 LLM_PROVIDER = get_config_val("LLM_PROVIDER", "ollama").lower()
@@ -54,8 +44,5 @@ def validate_config() -> None:
     if LLM_PROVIDER == "groq" and not GROQ_MODEL.strip():
         raise ValueError(
             "GROQ_MODEL must be set when LLM_PROVIDER=groq. "
-            "Please configure GROQ_MODEL in your .env file or Streamlit secrets."
+            "Please configure GROQ_MODEL in the API environment."
         )
-
-
-validate_config()
