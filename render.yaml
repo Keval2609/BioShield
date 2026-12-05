@@ -1,0 +1,29 @@
+services:
+  - type: web
+    name: bioshield-advisory
+    runtime: python
+    autoDeployTrigger: "off"
+    buildCommand: >-
+      uv sync --locked --extra api --python 3.11 &&
+      .venv/bin/python -c "from src.embeddings import CORE_MODEL, _get_model; _get_model(CORE_MODEL).save('embedding-model')"
+    startCommand: .venv/bin/uvicorn src.api:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /readyz
+    envVars:
+      - key: VECTOR_BACKEND
+        value: qdrant
+      - key: EMBEDDING_MODEL
+        value: ./embedding-model
+      - key: LLM_PROVIDER
+        value: groq
+      - key: GROQ_MODEL
+        sync: false
+      - key: GROQ_API_KEY
+        sync: false
+      - key: QDRANT_URL
+        sync: false
+      - key: QDRANT_READ_KEY
+        sync: false
+      - key: REDIS_URL
+        sync: false
+      - key: ADVISORY_API_TOKEN
+        sync: false

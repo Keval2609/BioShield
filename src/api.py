@@ -115,7 +115,14 @@ async def lifespan(app: FastAPI):
     state.model = None
     state.model_lock = threading.Lock()
     initialize_embeddings(state)
-    state.retriever = ChromaRetriever()
+    backend = os.getenv("VECTOR_BACKEND", "chroma")
+    if backend == "qdrant":
+        from src.qdrant_store import QdrantRetriever, connect, LIVE_ALIAS
+        state.retriever = QdrantRetriever(connect("QDRANT_READ_KEY"), LIVE_ALIAS)
+    elif backend == "chroma":
+        state.retriever = ChromaRetriever()
+    else:
+        raise ValueError("Unsupported VECTOR_BACKEND")
     state.redis = Redis.from_url(redis_url, socket_connect_timeout=2, socket_timeout=2)
     state.quota_key = "bioshield:advisory:" + hashlib.sha256(state.token).hexdigest()
     state.slots = threading.BoundedSemaphore(WORKERS)
@@ -127,6 +134,8 @@ async def lifespan(app: FastAPI):
     finally:
         for session in state.sessions:
             session.close()
+        if backend == "qdrant":
+            state.retriever.client.close()
         await state.redis.aclose()
 
 

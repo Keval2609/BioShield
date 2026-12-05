@@ -15,7 +15,7 @@ Farmers transitioning toward natural/sustainable farming may need accessible, un
 
 ### Solution
 BioShield AI provides a grounded agricultural advisory workflow:
-User query → embedding → ChromaDB retrieval → evidence threshold → LLM Inference → grounded advisory → source attribution
+User query → embedding → passage retrieval → evidence threshold → LLM Inference → grounded advisory → source attribution
 
 ### Why AI?
 AI is used to:
@@ -48,7 +48,7 @@ flowchart TD
     Doc[Agricultural Manuals / TXT / PDF] --> Ext[Text Extraction & Cleaning]
     Ext --> Chunk[Semantic Chunking 400-700 words]
     Chunk --> Emb[sentence-transformers: all-MiniLM-L6-v2]
-    Emb --> VDB[(ChromaDB Local Vector Store)]
+    Emb --> VDB[(Local Chroma or hosted Qdrant)]
 
     User[Streamlit UI] --> API[FastAPI advisory endpoint]
     API --> Quota[(Redis rate limiter)]
@@ -70,7 +70,7 @@ flowchart TD
 - **Runtime:** Python 3.11
 - **User Interface:** Streamlit
 - **Advisory service:** FastAPI with Redis-compatible rate limiting
-- **Vector Database:** ChromaDB (local persistence, no external vector cloud needed)
+- **Vector Database:** ChromaDB for local development and Qdrant Cloud for hosted retrieval
 - **Embedding Model:** `sentence-transformers/all-MiniLM-L6-v2`
 - **Inference LLM:** Local (Ollama) or Cloud (Groq) Provider
 - **Document Processing:** `pypdf` + custom token chunker
@@ -237,6 +237,14 @@ with a required `query` and optional `crop`, `problem`, `preference` and
 cosine-distance `threshold`. See `/docs` for the response schema. Each credential
 can submit 30 requests in a rolling minute across replicas.
 
+### Publishing and deploying the hosted index
+
+1. Provision a dedicated Qdrant Cloud database compatible with the locked 1.20 client (the workflow tests against Qdrant 1.20.3). In GitHub Actions secrets, set `QDRANT_URL` and a write-capable `QDRANT_PUBLISH_KEY`. Give Render a separate database-wide read-only key so it can follow the serving alias across collection versions.
+2. Once the workflow is on the default branch, manually run **Publish advisory index** with **publish**. It also runs Mondays at 01:17 UTC (06:47 IST), subject to GitHub scheduling delays. All publish and rollback runs share one concurrency group. The workflow validates a new collection before switching `bioshield_advisory`. Failed candidates stay available for inspection until the next successful publication.
+3. Deploy the [Render blueprint](render.yaml) with the Qdrant read key, Redis URL, Groq settings and advisory bearer token entered in Render. The build saves the embedding model to `embedding-model/`. The API uses the local artifact and queries Qdrant for passages. Wait for `/readyz` to return HTTP 200 with the expected indexed count.
+4. Before changing the UI URL, send two concurrent authenticated requests to `POST /v1/advisory`. Use “What natural farming practices can help manage sucking pests?” and “Quantum chromodynamics gluon plasma hadronization”. Verify a grounded response with citations and passages for the first and `INSUFFICIENT_EVIDENCE` for the second. Repeat with two simultaneous grounded queries and inspect peak memory in Render Metrics against the instance limit.
+5. Set the HTTPS API URL and matching bearer token in Community Cloud Secrets. Open the deployed UI over HTTPS and verify its readiness sidebar, citations and fallback. To roll back the index, dispatch the same workflow with **rollback**. It swaps the live and previous aliases in one operation. Check readiness and repeat the smoke queries after rollback.
+
 ### 3. Structured Advisory Format
 
 When evidence is sufficient, the output strictly adheres to:
@@ -292,7 +300,7 @@ The Streamlit UI features:
 - **Structured 4-Field Input Form:** Crop, Observed symptom/problem, Farming approach (`Natural farming`, `Organic farming`, `Sustainable/IPM`), and User Question.
 - **7-Section Advisory Presentation:** Possible Issue, Evidence-Based Practices, Why Relevant, Precautions, Sources, Evidence Confidence Badge, and Limitations.
 - **Expandable Retrieved Evidence:** Transparently displays retrieved document titles, page numbers, sections, text passages, and cosine distance scores.
-- **Responsible AI Sidebar:** Complete overview of safety guardrails and live ChromaDB chunk counters.
+- **Responsible AI Sidebar:** Complete overview of safety guardrails and indexed chunk count from API readiness.
 - **Human-Friendly Error Handling:** Explains missing configurations or unreachable endpoints cleanly without dumping raw Python stack traces.
 
 ### 5. Run Automated Tests

@@ -143,3 +143,22 @@ def test_retry_skips_delay_exceeding_budget():
         InferenceTransport(session, time.monotonic() + 60).post("url", timeout=120)
     assert session.post.call_count == 1
     assert session.post.call_args.kwargs["timeout"].total <= 45
+
+def test_qdrant_startup_without_local_index_or_pdfs(service, monkeypatch, tmp_path):
+    from qdrant_client import QdrantClient, models
+    from src import qdrant_store
+
+    client = QdrantClient(":memory:")
+    client.create_collection(qdrant_store.LIVE_ALIAS, vectors_config=models.VectorParams(
+        size=2, distance=models.Distance.COSINE))
+    client.upsert(qdrant_store.LIVE_ALIAS, [models.PointStruct(
+        id=1, vector=[1., 0.], payload={"text": "A passage", "metadata": {"farming_approach": "natural_farming"}})])
+    monkeypatch.setenv("VECTOR_BACKEND", "qdrant")
+    monkeypatch.setattr(qdrant_store, "connect", lambda key: client)
+    monkeypatch.setattr(qdrant_store, "embed_query", lambda _: [0., 1.])
+    monkeypatch.setattr(api.config, "CHROMA_PERSIST_DIR", tmp_path / "empty-index")
+    monkeypatch.setattr(api.config, "CORE_RESOURCES_DIR", tmp_path / "absent-pdfs")
+    with TestClient(api.app) as http:
+        assert http.get("/readyz").json()["indexed_chunks"] == 1
+        assert post(http).json()["status"] == "INSUFFICIENT_EVIDENCE"
+    assert list(tmp_path.iterdir()) == []

@@ -341,7 +341,7 @@ if submitted:
                 passages = result["retrieved_evidence"]
                 if passages:
                     with st.expander(f"📑 Retrieved Evidence ({len(passages)} chunks analyzed)"):
-                        st.caption("Direct text passages retrieved from ChromaDB vector store for grounding:")
+                        st.caption("Passages used to ground this advisory:")
                         for idx, ev in enumerate(passages, start=1):
                             st.markdown(f"**Evidence Chunk #{idx}** (Cosine Distance: `{ev['distance']:.4f}`)")
                             st.markdown(f"- **Document:** {ev['document_title']}")

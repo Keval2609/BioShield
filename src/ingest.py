@@ -73,25 +73,8 @@ class IngestionResult:
     total_indexed_chunks: int
 
 
-def ingest_documents(
-    resources_dir: Optional[Path] = None,
-    persist_dir: Optional[Path] = None,
-    collection_name: Optional[str] = None,
-    target_files: Optional[List[str]] = None,
-    chunk_size: int = 500,
-    overlap: int = 50,
-    max_pages: Optional[int] = None,
-    embedding_model_name: Optional[str] = None,
-) -> IngestionResult:
-    """Read core documents, chunk page-by-page, embed, and store idempotently in ChromaDB.
-    
-    By default, only ingests the 5 CORE_DOCUMENTS.
-    Returns the number of new chunks and the final collection size.
-    """
-    res_path = resources_dir or config.CORE_RESOURCES_DIR
-    persist_path = str(persist_dir or config.CHROMA_PERSIST_DIR)
-    coll_name = collection_name or config.CHROMA_COLLECTION_NAME
-
+def collect_chunks(res_path: Path, target_files=None, chunk_size=500, overlap=50, max_pages=None):
+    """Validate all selected PDFs and return chunks keyed by stable source position."""
     names = CORE_DOCUMENTS if target_files is None else target_files
     files_to_process = [res_path / name for name in names]
     missing = [str(path) for path in files_to_process if not path.is_file()]
@@ -128,6 +111,30 @@ def ingest_documents(
                 pending[chunk_id] = chunk
         if not has_chunks:
             raise ValueError(f"No indexable chunks in {file_path}")
+
+    return pending
+
+
+def ingest_documents(
+    resources_dir: Optional[Path] = None,
+    persist_dir: Optional[Path] = None,
+    collection_name: Optional[str] = None,
+    target_files: Optional[List[str]] = None,
+    chunk_size: int = 500,
+    overlap: int = 50,
+    max_pages: Optional[int] = None,
+    embedding_model_name: Optional[str] = None,
+) -> IngestionResult:
+    """Read core documents, chunk page-by-page, embed, and store idempotently in ChromaDB.
+
+    By default, only ingests the 5 CORE_DOCUMENTS.
+    Returns the number of new chunks and the final collection size.
+    """
+    res_path = resources_dir or config.CORE_RESOURCES_DIR
+    persist_path = str(persist_dir or config.CHROMA_PERSIST_DIR)
+    coll_name = collection_name or config.CHROMA_COLLECTION_NAME
+
+    pending = collect_chunks(res_path, target_files, chunk_size, overlap, max_pages)
 
     client = get_chroma_client(persist_path)
     collection = client.get_or_create_collection(name=coll_name, metadata={"hnsw:space": "cosine"})

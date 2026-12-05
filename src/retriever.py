@@ -2,8 +2,6 @@
 
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
-import chromadb
-from chromadb.config import Settings
 
 from src import config
 from src.embeddings import embed_query
@@ -146,6 +144,9 @@ class ChromaRetriever:
 
     def _get_client(self):
         if self._client is None:
+            import chromadb
+            from chromadb.config import Settings
+
             self._client = chromadb.PersistentClient(
                 path=self.persist_dir,
                 settings=Settings(anonymized_telemetry=False),
