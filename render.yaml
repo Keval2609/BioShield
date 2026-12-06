@@ -3,12 +3,16 @@ services:
     name: bioshield-advisory
     runtime: python
     autoDeployTrigger: "off"
-    buildCommand: >-
-      uv sync --locked --extra api --python 3.11 &&
-      .venv/bin/python -c "from src.embeddings import CORE_MODEL, _get_model; _get_model(CORE_MODEL).save('embedding-model')"
+    buildCommand: sh deploy/render/build.sh
     startCommand: .venv/bin/uvicorn src.api:app --host 0.0.0.0 --port $PORT
     healthCheckPath: /readyz
     envVars:
+      - key: OMP_NUM_THREADS
+        value: "1"
+      - key: OPENBLAS_NUM_THREADS
+        value: "1"
+      - key: MKL_NUM_THREADS
+        value: "1"
       - key: VECTOR_BACKEND
         value: qdrant
       - key: EMBEDDING_MODEL
