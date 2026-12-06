@@ -1,0 +1,19 @@
+[project]
+name = "bioshield-render-api"
+version = "0.1.0"
+requires-python = "==3.11.*"
+dependencies = [
+    "fastapi>=0.115",
+    "pydantic>=2",
+    "python-dotenv>=1",
+    "qdrant-client>=1.16,<2",
+    "redis>=5",
+    "requests>=2.31",
+    "fastembed>=0.7,<1",
+    "huggingface-hub>=0.20,<2",
+    "uvicorn>=0.30",
+]
+
+[tool.uv]
+environments = ["sys_platform == 'linux' and platform_machine == 'x86_64'"]
+
