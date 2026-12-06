@@ -9,18 +9,10 @@ dependencies = [
     "qdrant-client>=1.16,<2",
     "redis>=5",
     "requests>=2.31",
-    "sentence-transformers==6.3.0",
-    "torch",
+    "fastembed>=0.7,<1",
+    "huggingface-hub>=0.20,<2",
     "uvicorn>=0.30",
 ]
 
 [tool.uv]
 environments = ["sys_platform == 'linux' and platform_machine == 'x86_64'"]
-
-[tool.uv.sources]
-torch = { index = "pytorch-cpu" }
-
-[[tool.uv.index]]
-name = "pytorch-cpu"
-url = "https://download.pytorch.org/whl/cpu"
-explicit = true

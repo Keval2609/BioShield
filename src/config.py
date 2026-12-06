@@ -24,6 +24,7 @@ GROQ_API_KEY = get_config_val("GROQ_API_KEY", "")
 GROQ_MODEL = get_config_val("GROQ_MODEL", "")
 
 # Embeddings & Vector DB Configuration
+EMBEDDING_BACKEND = get_config_val("EMBEDDING_BACKEND", "sentence-transformers")
 EMBEDDING_MODEL = get_config_val("EMBEDDING_MODEL", "sentence-transformers/all-MiniLM-L6-v2")
 TOP_K = int(get_config_val("TOP_K", "4"))
 SIMILARITY_THRESHOLD = float(get_config_val("SIMILARITY_THRESHOLD", "0.35"))
