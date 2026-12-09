@@ -9,7 +9,7 @@ from typing import Any, Dict, List, Optional
 import requests
 from urllib3.util import Timeout
 
-from src import config
+from src import config, tracing
 
 logger = logging.getLogger("bioshield.llm")
 
@@ -100,6 +100,7 @@ class OllamaProvider:
 
         try:
             data = response.json()
+            tracing.record_usage(data.get("usage"))
             choices = data.get("choices", [])
             if not choices:
                 raise RuntimeError("No completion choices returned by Ollama endpoint.")
@@ -161,6 +162,7 @@ class GroqProvider:
 
         try:
             data = response.json()
+            tracing.record_usage(data.get("usage"))
             choices = data.get("choices", [])
             if not choices:
                 raise RuntimeError("No completion choices returned by Groq endpoint.")

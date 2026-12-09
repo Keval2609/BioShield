@@ -368,6 +368,20 @@ Prototype evaluation using a small manually constructed test set.
 
 ---
 
+## Advisory tracing
+
+The API dependency group and the Render backend include Langfuse. On the backend,
+set `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, and `LANGFUSE_BASE_URL` for
+your project, then restart the service. Local pipeline calls use the same settings.
+Set `LANGFUSE_TRACING_ENABLED=false` to disable tracing, including during offline tests.
+
+Look for `bioshield-advisory` in your project's traces. Its retrieval observation
+shows candidate pages, distances, and which passages passed the threshold. When
+generation runs, the generation observation includes the model, temperature, and
+token counts supplied by the provider. The advisory observation records the final
+status and sources. Set `BIOSHIELD_TRACE_CONTENT=true` only when you want to send
+farmer inputs, evidence prompts, and model responses to that Langfuse project.
+
 ## 11. License
 
 Developed for the **1M1B AI for Sustainability Virtual Internship** in collaboration with **IBM SkillsBuild** and **AICTE**. Distributed under the Apache 2.0 License.
