@@ -4,7 +4,7 @@ import logging
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
-from src import config
+from src import config, tracing
 from src.advisory_schema import (
     PROTOTYPE_LIMITATION,
     AdvisoryOutput,
@@ -160,6 +160,21 @@ def answer_query(
     6. Overrides/attaches verified source metadata from retrieval.
     7. Returns StructuredAdvisoryResult.
     """
+    inputs = {"query": query, "crop": crop, "problem": problem, "preference": preference}
+    with tracing.observation("bioshield-advisory", "chain", input=(
+        inputs if tracing.capture_content() else {"query_length": len(query)}
+    )) as request:
+        result = _answer_query(query, retriever, llm, threshold, crop, problem, preference)
+        output = {"status": result.status, "sources": result.sources}
+        if tracing.capture_content():
+            output["answer"] = result.answer
+        tracing.update(request, output=output, level=(
+            "ERROR" if result.status in {"LLM_ERROR", "INVALID_MODEL_OUTPUT"} else "DEFAULT"
+        ))
+        return result
+
+
+def _answer_query(query, retriever, llm, threshold, crop, problem, preference):
     eff_threshold = threshold if threshold is not None else config.SIMILARITY_THRESHOLD
     eff_retriever = retriever if retriever is not None else ChromaRetriever()
     eff_llm = llm if llm is not None else get_llm_provider()
@@ -172,7 +187,16 @@ def answer_query(
         search_terms.append(problem)
     search_query = f"{' '.join(search_terms)}: {query}" if search_terms else query
 
-    retrieval_result = eff_retriever.retrieve(search_query, preference=preference)
+    with tracing.observation("retrieve-advisory-evidence", "retriever",
+                             metadata={"threshold": eff_threshold, "backend": type(eff_retriever).__name__},
+                             input=search_query if tracing.capture_content() else None) as lookup:
+        retrieval_result = eff_retriever.retrieve(search_query, preference=preference)
+        if lookup is not None:
+            tracing.update(lookup, output=[
+                {"document_id": item.document_id, "page": item.page, "distance": item.distance,
+                 "retained": item.distance <= eff_threshold}
+                for item in (retrieval_result.evidence if retrieval_result else [])
+            ])
 
     # Threshold Check: if retrieval is insufficient, do not call Granite
     if not has_sufficient_evidence(retrieval_result, eff_threshold):
@@ -200,7 +224,11 @@ def answer_query(
 
     # Generate response via LLM with error resilience
     try:
-        raw_answer = eff_llm.generate(messages, temperature=config.LLM_TEMPERATURE)
+        with tracing.observation("generate-advisory", "generation", model=getattr(eff_llm, "model", None),
+                                 model_parameters={"temperature": config.LLM_TEMPERATURE},
+                                 input=messages if tracing.capture_content() else None) as generation:
+            raw_answer = eff_llm.generate(messages, temperature=config.LLM_TEMPERATURE)
+            tracing.update(generation, output=raw_answer if tracing.capture_content() else None)
         advisory_obj = parse_advisory_response(raw_answer, fallback_sources=verified_sources)
         advisory_data = advisory_obj.to_dict()
         # Always enforce verified retrieval metadata for citations
