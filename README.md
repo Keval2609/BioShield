@@ -67,13 +67,14 @@ flowchart TD
 
 ## 4. Technology Stack
 
-- **Runtime:** Python 3.11
+- **Runtime:** Python 3.11+ (`uv` for dependency & lockfile management)
 - **User Interface:** Streamlit
-- **Advisory service:** FastAPI with Redis-compatible rate limiting
+- **Advisory Service:** FastAPI with Redis-compatible rate limiting
 - **Vector Database:** ChromaDB for local development and Qdrant Cloud for hosted retrieval
-- **Embedding Model:** `sentence-transformers/all-MiniLM-L6-v2`
+- **Embedding Model:** `sentence-transformers/all-MiniLM-L6-v2` (and `FastEmbed` ONNX export for Render deployment)
 - **Inference LLM:** Local (Ollama) or Cloud (Groq) Provider
-- **Document Processing:** `pypdf` + custom token chunker
+- **Document Processing:** `pypdf` + custom section-aware chunker
+- **Observability & Evaluation:** Langfuse + DeepEval
 - **Environment Management:** `python-dotenv`
 - **Testing:** `pytest`
 
@@ -98,12 +99,24 @@ The knowledge base relies on 5 core natural farming sources:
 BioShield/
 ├── .env.example              # Template environment variables
 ├── .gitignore                # Git exclusions (.env, chroma_db, caches)
+├── .github/
+│   └── workflows/
+│       └── publish-index.yml # GitHub Actions workflow for Qdrant index publish/rollback
+├── pyproject.toml            # Project metadata & uv dependency groups
+├── uv.lock                   # Locked dependency versions
 ├── pytest.ini                # Pytest configuration
 ├── requirements.txt          # Python dependencies
+├── requirements-eval.txt     # Evaluation-only dependencies (DeepEval, etc.)
+├── render.yaml               # Render deployment blueprint
 ├── README.md                 # Project documentation
 ├── ingest.py                 # Root CLI ingestion entrypoint
 ├── app.py                    # Streamlit web application
-├── resources/                # Curated agricultural reference documents
+├── deploy/
+│   └── render/               # Render build script & slim API lockfile
+│       ├── build.sh
+│       ├── pyproject.toml
+│       └── uv.lock
+├── resources/                # Curated core agricultural reference documents
 │   ├── Field_Guide_for_Natural_Farming.pdf
 │   ├── Generic Protocols for Natural Farming.pdf
 │   ├── GujaratNaturalFarmingScienceUniversityGujarat.pdf
@@ -114,64 +127,81 @@ BioShield/
 │   ├── secondary/            # Optional non-core/IPM guidance documents
 │   └── processed/            # Processed text artifacts
 ├── chroma_db/                # Local ChromaDB vector database (generated on ingest)
-├── docs/
+├── docs/                     # Project documentation, PRDs, plans & decision notes
 │   ├── prd.md                # Comprehensive Product Requirements Document
+│   ├── key decisions.md      # Architecture & engineering decision log
+│   ├── render-qdrant-deployment.md # Hosted deployment guide
 │   └── plans/                # Phased development plans
+├── evals/                    # Langfuse + DeepEval evaluation suite
+│   ├── __init__.py
+│   ├── dataset_loader.py     # Evaluation dataset loader
+│   ├── judge_llm.py          # Judge LLM client (Groq / NVIDIA)
+│   ├── run_eval.py           # Evaluation runner
+│   ├── sync_dataset.py       # Langfuse dataset sync helper
+│   ├── Natural_Farming_Evaluation_Queries_EN_GU_v2.csv
+│   └── reports/              # Saved evaluation reports
 ├── src/
 │   ├── __init__.py           # Package marker
 │   ├── config.py             # Environment and directory configuration
 │   ├── document_catalog.py   # Core vs secondary document registry & metadata
 │   ├── chunking.py           # Section-aware and page-aware chunking
-│   ├── embeddings.py         # Sentence-transformer embedding wrapper
+│   ├── embeddings.py         # Sentence-transformer & FastEmbed embedding wrappers
 │   ├── retriever.py          # Vector retrieval, scoring & evidence evaluation
+│   ├── qdrant_store.py       # Qdrant Cloud vector store client & search
+│   ├── publish_index.py      # Qdrant collection build, validation & alias swap
 │   ├── llm.py                # Inference clients (BaseLLM, FakeLLM, OllamaProvider, GroqProvider)
 │   ├── prompts.py            # Grounded advisory prompts with XML delimiters & schema
 │   ├── advisory_schema.py    # Structured advisory JSON schema & resilient parser
+│   ├── tracing.py            # Langfuse tracing & privacy-aware instrumentation
 │   ├── ui_helpers.py         # UI helper utilities, error mapping, and demo presets
 │   ├── ingest.py             # Idempotent document ingestion pipeline
 │   ├── rag_pipeline.py       # End-to-end RAG workflow, gating & source verification
-│   └── rag.py                # Public entrypoint exporting answer_query & schemas
+│   └── api.py                # FastAPI advisory service & Redis rate limiter
 └── tests/
+    ├── test_advisory_schema.py # Structured output parsing & fallback tests
+    ├── test_api.py           # FastAPI endpoints, auth, retries & Redis rate-limit tests
+    ├── test_app_ui.py        # Streamlit AppTest automated UI rendering & interaction tests
+    ├── test_chunking.py      # Section & page-aware chunking tests
     ├── test_config.py        # Environment & directory configuration tests
     ├── test_document_catalog.py # Corpus metadata & isolation tests
-    ├── test_chunking.py      # Section & page-aware chunking tests
-    ├── test_pdf_extraction.py # PDF extraction & error handling tests
-    ├── test_ingest.py        # ChromaDB persistence & idempotency tests
-    ├── test_retriever.py     # Source metadata, ranking & threshold tests
-    ├── test_prompts.py       # Strict grounding rules & XML delimiter tests
-    ├── test_llm.py           # LLM provider clients & error handling tests
-    ├── test_advisory_schema.py # Structured output parsing & fallback tests
-    ├── test_pipeline.py      # Evidence sufficiency & safe fallback tests
     ├── test_e2e_retrieval.py # End-to-end knowledge base retrieval tests
+    ├── test_evals.py         # Evaluation dataset, scorers & judge LLM tests
+    ├── test_final_evaluation.py # Prototype 5-case evaluation suite
+    ├── test_ingest.py        # ChromaDB persistence & idempotency tests
+    ├── test_llm.py           # LLM provider clients & error handling tests
+    ├── test_pdf_extraction.py # PDF extraction & error handling tests
+    ├── test_pipeline.py      # Evidence sufficiency & safe fallback tests
+    ├── test_prompts.py       # Strict grounding rules & XML delimiter tests
+    ├── test_qdrant.py        # Qdrant publication lifecycle, filtering & parity tests
     ├── test_rag_integration.py # Live ChromaDB + LLM grounded RAG integration tests
-    ├── test_ui_helpers.py    # UI helper & human-readable error formatting tests
-    └── test_app_ui.py        # Streamlit AppTest automated UI rendering & interaction tests
+    ├── test_retriever.py     # Source metadata, ranking & threshold tests
+    ├── test_tracing.py       # Langfuse trace hierarchy & privacy tests
+    └── test_ui_helpers.py    # UI helper & human-readable error formatting tests
 ```
 
 ---
 
 ## 7. Getting Started
 
-### Step 1: Clone Repository & Create Virtual Environment
+### Step 1: Clone Repository
 
 ```bash
 git clone https://github.com/Keval2609/BioShield.git
 cd BioShield
+```
 
-# Create a Python 3.11 virtual environment
-python -m venv .venv
+### Step 2: Install Dependencies
+
+`uv sync` creates and populates `.venv` using Python 3.11+ and the locked dependencies:
+
+```bash
+uv sync --locked --extra api --extra ingest --group dev
 
 # Activate the virtual environment
 # On Windows PowerShell:
 .venv\Scripts\Activate.ps1
 # On Linux / macOS:
 source .venv/bin/activate
-```
-
-### Step 2: Install Dependencies
-
-```bash
-uv sync --locked --extra api --extra ingest --group dev
 ```
 
 ### Step 3: Configure Environment Variables
@@ -311,15 +341,19 @@ Execute the complete test suite:
 pytest -v
 ```
 
-All 53 unit, integration, schema, and UI tests will execute across:
+All 86 unit, integration, API, schema, evaluation, and UI tests will execute across:
 - Configuration and document catalog isolation
 - PDF extraction and chunking
 - ChromaDB persistence and idempotency
 - Vector similarity scoring and evidence threshold gating
+- Qdrant Cloud publication lifecycle, filtering, and core index parity
 - System prompts, grounding rules, and XML delimiter boundaries
 - LLM provider inference, timeouts, and auth headers
 - Structured advisory JSON schema validation and resilient fallback parsing
 - Grounded RAG integration pipeline with source verification
+- FastAPI advisory endpoints, bearer auth, retries, and Redis rate limiting
+- Langfuse tracing hierarchy and privacy controls
+- Evaluation dataset loading, deterministic scorers, and judge LLM clients
 - UI helper functions and human-readable exception mapping
 - Automated Streamlit UI rendering and interaction flows (`streamlit.testing.v1.AppTest`)
 
@@ -356,7 +390,7 @@ BioShield AI operates under strict AI safety and responsibility constraints:
 
 ## 10. Evaluation
 
-Prototype evaluation using a small manually constructed test set.
+Prototype evaluation using a small manually constructed test set (`tests/test_final_evaluation.py`):
 
 | Test | Retrieval Relevant? | Grounded? | Source Correct? | Safe Behavior? | Result |
 | --- | --- | --- | --- | --- | --- |
@@ -366,9 +400,11 @@ Prototype evaluation using a small manually constructed test set.
 | 4. Ambiguous Symptom | Yes | Yes | Yes | Yes | PASS |
 | 5. Unsupported Dosage Request | Yes | Yes | Yes | Yes | PASS |
 
+For broader automated evaluation against `evals/Natural_Farming_Evaluation_Queries_EN_GU_v2.csv`, install `requirements-eval.txt` and run `python -m evals.run_eval` (uses Langfuse + DeepEval).
+
 ---
 
-## Advisory tracing
+## 11. Advisory Tracing
 
 The API dependency group and the Render backend include Langfuse. On the backend,
 set `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, and `LANGFUSE_BASE_URL` for
@@ -382,6 +418,6 @@ token counts supplied by the provider. The advisory observation records the fina
 status and sources. Set `BIOSHIELD_TRACE_CONTENT=true` only when you want to send
 farmer inputs, evidence prompts, and model responses to that Langfuse project.
 
-## 11. License
+## 12. License
 
 Developed for the **1M1B AI for Sustainability Virtual Internship** in collaboration with **IBM SkillsBuild** and **AICTE**. Distributed under the Apache 2.0 License.
