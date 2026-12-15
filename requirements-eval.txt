@@ -1,0 +1,2 @@
+langfuse>=2.50.0
+deepeval>=2.0.0
