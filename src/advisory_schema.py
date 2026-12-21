@@ -9,6 +9,13 @@ from typing import Any, Dict, List, Optional
 logger = logging.getLogger("bioshield.advisory_schema")
 
 VALID_CONFIDENCE_LEVELS = {"High", "Medium", "Low"}
+VALID_ADVISORY_STATUSES = {
+    "SUCCESS",
+    "INSUFFICIENT_EVIDENCE",
+    "LLM_ERROR",
+    "INVALID_MODEL_OUTPUT",
+    "MAX_STEPS_EXCEEDED",
+}
 
 PROTOTYPE_LIMITATION = (
     "BioShield AI is an AI-powered agricultural information and decision-support prototype, "

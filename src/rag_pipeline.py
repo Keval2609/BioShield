@@ -34,10 +34,11 @@ class StructuredAdvisoryResult:
     """Advisory result containing response data and retrieved evidence."""
     data: Dict[str, Any]
     retrieved_evidence: List[Evidence] = field(default_factory=list)
+    steps: int = 0
 
     @property
     def evidence_status(self) -> str:
-        if self.data.get("status") in ("INSUFFICIENT_EVIDENCE", "LLM_ERROR", "INVALID_MODEL_OUTPUT"):
+        if self.data.get("status") in ("INSUFFICIENT_EVIDENCE", "LLM_ERROR", "INVALID_MODEL_OUTPUT", "MAX_STEPS_EXCEEDED"):
             return "insufficient"
         return "sufficient"
 
@@ -50,7 +51,11 @@ class StructuredAdvisoryResult:
         """Render human-friendly formatted advisory text for UI display."""
         if self.data.get("status") == "LLM_ERROR":
             return str(self.data.get("message", "The retrieved evidence was available, but the language model could not generate the advisory."))
-        if self.evidence_status == "insufficient":
+        if self.data.get("status") == "MAX_STEPS_EXCEEDED":
+            # Render synthesized practices if available, otherwise fallback message
+            if not self.data.get("possible_issue") and not self.data.get("evidence_based_practices"):
+                return str(self.data.get("message", "The agent reached the maximum number of tool steps before converging on a final advisory."))
+        elif self.evidence_status == "insufficient":
             return str(self.data.get("message", SAFE_FALLBACK))
 
         lines = []

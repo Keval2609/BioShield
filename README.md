@@ -149,16 +149,18 @@ BioShield/
 │   ├── retriever.py          # Vector retrieval, scoring & evidence evaluation
 │   ├── qdrant_store.py       # Qdrant Cloud vector store client & search
 │   ├── publish_index.py      # Qdrant collection build, validation & alias swap
-│   ├── llm.py                # Inference clients (BaseLLM, FakeLLM, OllamaProvider, GroqProvider)
+│   ├── llm.py                # Inference clients (OllamaProvider, GroqProvider) & normalized tool calling
 │   ├── prompts.py            # Grounded advisory prompts with XML delimiters & schema
 │   ├── advisory_schema.py    # Structured advisory JSON schema & resilient parser
 │   ├── tracing.py            # Langfuse tracing & privacy-aware instrumentation
 │   ├── ui_helpers.py         # UI helper utilities, error mapping, and demo presets
 │   ├── ingest.py             # Idempotent document ingestion pipeline
 │   ├── rag_pipeline.py       # End-to-end RAG workflow, gating & source verification
+│   ├── agent.py              # Bounded two-tool function-calling agent loop (filter + retrieve)
 │   └── api.py                # FastAPI advisory service & Redis rate limiter
 └── tests/
     ├── test_advisory_schema.py # Structured output parsing & fallback tests
+    ├── test_agent.py         # Multi-provider tool-calling normalization & agent loop tests
     ├── test_api.py           # FastAPI endpoints, auth, retries & Redis rate-limit tests
     ├── test_app_ui.py        # Streamlit AppTest automated UI rendering & interaction tests
     ├── test_chunking.py      # Section & page-aware chunking tests
@@ -304,6 +306,20 @@ If evidence distance exceeds `SIMILARITY_THRESHOLD`, the LLM is **not invoked**,
   "sources": [],
   "evidence_confidence": "Low"
 }
+```
+
+### 3b. Run the Two-Tool Function-Calling Agent (Optional)
+
+Alongside the single-shot `answer_query` RAG pipeline, [src/agent.py](src/agent.py) provides a bounded two-tool function-calling loop (`agent_loop`):
+
+- **`filter_sources_by_metadata(farming_approach, region, topic)`**: Filters registered manuals in `src/document_catalog.py` to discover target `document_id`s.
+- **`search_knowledge_base(query, preference, document_id)`**: Retrieves threshold-filtered passages (`distance <= SIMILARITY_THRESHOLD`) from ChromaDB/Qdrant, optionally scoped to a `document_id`.
+- **Multi-Provider Normalization**: Both `OllamaProvider` (native `/api/chat` with `tool_name` mapping) and `GroqProvider` (`/v1/chat/completions` with `tool_call_id`) normalize to one canonical `{content, tool_calls}` shape and translate outgoing history symmetrically.
+- **Guardrails**: Tool turns run at `temperature=0.0` with an error boundary feeding malformed JSON/tool errors back into the loop; exhausting `max_steps` forces a final `tools=[]` synthesis call at `LLM_TEMPERATURE`, distinguishing `MAX_STEPS_EXCEEDED` (when evidence was collected) from `INSUFFICIENT_EVIDENCE`, while always overriding `sources` from verified retrieved passages.
+
+```bash
+python -c "from src.agent import agent_loop; res = agent_loop('Gujarat groundnut natural farming practices'); print(res.status, res.steps, res.sources)"
+pytest tests/test_agent.py -v
 ```
 
 ### 4. Launch the Streamlit Web Application

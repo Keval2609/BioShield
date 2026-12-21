@@ -20,6 +20,7 @@ from redis.asyncio import Redis
 from redis.exceptions import RedisError
 
 from src import config
+from src.agent import agent_loop
 from src.embeddings import _get_model
 from src.llm import InferenceTransport
 from src.rag_pipeline import answer_query, get_llm_provider
@@ -72,7 +73,7 @@ class Passage(BaseModel):
 
 
 class AdvisoryResponse(BaseModel):
-    status: Literal["SUCCESS", "INVALID_MODEL_OUTPUT", "INSUFFICIENT_EVIDENCE", "LLM_ERROR"]
+    status: Literal["SUCCESS", "INVALID_MODEL_OUTPUT", "INSUFFICIENT_EVIDENCE", "LLM_ERROR", "MAX_STEPS_EXCEEDED"]
     message: str | None = None
     possible_issue: str = ""
     evidence_based_practices: list[str] = []
@@ -82,6 +83,7 @@ class AdvisoryResponse(BaseModel):
     evidence_confidence: Literal["High", "Medium", "Low"]
     sources: list[Citation]
     retrieved_evidence: list[Passage]
+    steps: int | None = None
 
 
 def required(key: str) -> str:
@@ -166,25 +168,52 @@ async def readiness(response: Response):
     }
 
 
+def _prepare_worker(state, deadline):
+    if state.model is None or state.retriever.indexed_count() <= 0:
+        raise RuntimeError("Retrieval unavailable")
+    if not hasattr(state.local, "session"):
+        state.local.session = requests.Session()
+        state.sessions.append(state.local.session)
+    provider = get_llm_provider()
+    provider.transport = InferenceTransport(state.local.session, deadline)
+    return provider
+
+
+def _to_advisory_response(result) -> AdvisoryResponse:
+    passages = [
+        Passage.model_validate(item, from_attributes=True)
+        for item in result.retrieved_evidence
+    ]
+    extra = {"steps": result.steps} if getattr(result, "steps", 0) else {}
+    return AdvisoryResponse(**result.data, retrieved_evidence=passages, **extra)
+
+
 def run_advisory(state, body, deadline):
     try:
-        if state.model is None or state.retriever.indexed_count() <= 0:
-            raise RuntimeError("Retrieval unavailable")
-        if not hasattr(state.local, "session"):
-            state.local.session = requests.Session()
-            state.sessions.append(state.local.session)
-        provider = get_llm_provider()
-        provider.transport = InferenceTransport(state.local.session, deadline)
+        provider = _prepare_worker(state, deadline)
         result = answer_query(**body.model_dump(), retriever=state.retriever, llm=provider)
-        return AdvisoryResponse(**result.data, retrieved_evidence=[
-            Passage.model_validate(item, from_attributes=True) for item in result.retrieved_evidence
-        ])
+        return _to_advisory_response(result)
     finally:
         state.slots.release()
 
 
-@app.post("/v1/advisory", response_model=AdvisoryResponse, response_model_exclude_unset=True)
-async def advisory(body: AdvisoryRequest, credential: HTTPAuthorizationCredentials | None = Depends(bearer)):
+def run_agent_advisory(state, body, deadline):
+    try:
+        provider = _prepare_worker(state, deadline)
+        parts = [p for p in (body.crop, body.problem, body.preference) if p]
+        full_query = f"{' '.join(parts)}: {body.query}" if parts else body.query
+        result = agent_loop(
+            full_query,
+            retriever=state.retriever,
+            llm=provider,
+            threshold=body.threshold,
+        )
+        return _to_advisory_response(result)
+    finally:
+        state.slots.release()
+
+
+async def _dispatch_advisory(worker_fn, body: AdvisoryRequest, credential: HTTPAuthorizationCredentials | None):
     state = app.state
     if credential is None or not secrets.compare_digest(credential.credentials.encode(), state.token):
         raise HTTPException(401, "Invalid bearer credential", headers={"WWW-Authenticate": "Bearer"})
@@ -197,7 +226,7 @@ async def advisory(body: AdvisoryRequest, credential: HTTPAuthorizationCredentia
             if not state.slots.acquire(blocking=False):
                 raise HTTPException(503, "All inference workers are busy")
             future = asyncio.get_running_loop().run_in_executor(
-                state.pool, run_advisory, state, body, deadline
+                state.pool, worker_fn, state, body, deadline
             )
             # The worker owns its slot until it exits, including after client timeout.
             try:
@@ -213,3 +242,13 @@ async def advisory(body: AdvisoryRequest, credential: HTTPAuthorizationCredentia
         raise
     except Exception:
         raise HTTPException(503, "Advisory service unavailable")
+
+
+@app.post("/v1/advisory", response_model=AdvisoryResponse, response_model_exclude_unset=True)
+async def advisory(body: AdvisoryRequest, credential: HTTPAuthorizationCredentials | None = Depends(bearer)):
+    return await _dispatch_advisory(run_advisory, body, credential)
+
+
+@app.post("/v1/agent-advisory", response_model=AdvisoryResponse, response_model_exclude_unset=True)
+async def agent_advisory(body: AdvisoryRequest, credential: HTTPAuthorizationCredentials | None = Depends(bearer)):
+    return await _dispatch_advisory(run_agent_advisory, body, credential)

@@ -162,3 +162,43 @@ def test_qdrant_startup_without_local_index_or_pdfs(service, monkeypatch, tmp_pa
         assert http.get("/readyz").json()["indexed_chunks"] == 1
         assert post(http).json()["status"] == "INSUFFICIENT_EVIDENCE"
     assert list(tmp_path.iterdir()) == []
+
+
+def test_agent_advisory_endpoint(service, monkeypatch):
+    index, _ = service
+    index.retrieve.return_value = RetrievalResult([
+        Evidence(
+            "Apply Jeevamrutha @ 500 L/ha.",
+            {"document_id": "gujarat_natural_farming_science_univ", "document_title": "Gujarat Manual", "page": 18, "section": "Soil"},
+            0.20,
+        )
+    ])
+    provider = Mock()
+    provider.generate_with_tools.side_effect = [
+        {
+            "content": None,
+            "tool_calls": [{"id": "call_1", "name": "filter_sources_by_metadata", "arguments": '{"region": "Gujarat"}'}],
+        },
+        {
+            "content": None,
+            "tool_calls": [{"id": "call_2", "name": "search_knowledge_base", "arguments": '{"query": "Jeevamrutha", "document_id": "gujarat_natural_farming_science_univ"}'}],
+        },
+        {
+            "content": '{"possible_issue": "Soil depletion", "evidence_based_practices": ["Apply Jeevamrutha"], "why_relevant": "Microbial boost", "precautions": ["Use fresh"]}',
+            "tool_calls": [],
+        },
+    ]
+    monkeypatch.setattr(api, "get_llm_provider", lambda: provider)
+
+    with TestClient(api.app) as client:
+        resp = client.post(
+            "/v1/agent-advisory",
+            json={"query": "Gujarat soil enrichment"},
+            headers={"Authorization": "Bearer test-token"},
+        )
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["status"] == "SUCCESS"
+        assert body["steps"] == 3
+        assert body["sources"] == [{"title": "Gujarat Manual", "page": 18, "section": "Soil"}]
+        assert isinstance(provider.transport, InferenceTransport)
