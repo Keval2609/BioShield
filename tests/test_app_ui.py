@@ -7,7 +7,9 @@ from streamlit.testing.v1 import AppTest
 def api(monkeypatch):
     def request(url, path, **kwargs):
         if path == "/readyz":
-            return {"ready": True, "indexed_chunks": 471, "model": "test", "provider": "ollama"}
+            return {"ready": True, "indexed_chunks": 471, "model": "test", "provider": "ollama",
+                    "min_similarity": getattr(request, "minimum", None)}
+        request.payload = kwargs["payload"]
         return request.result
 
     monkeypatch.setattr("src.ui_helpers.api_request", request)
@@ -40,6 +42,19 @@ def test_app_ui_renders_initial_state():
     assert len(at.text_input) >= 2  # crop, problem
     assert len(at.selectbox) >= 1   # farming approach
     assert len(at.text_area) >= 1   # question
+
+
+def test_ui_only_sends_explicit_stricter_cutoff(api):
+    api.minimum = 0.67
+    api.result = {"status": "INSUFFICIENT_EVIDENCE", "retrieved_evidence": []}
+    at = AppTest.from_file("../app.py", default_timeout=30).run()
+    assert at.slider[0].value == 0.67
+    at.text_area(key="question_field").input("What is Jeevamrut?")
+    next(b for b in at.button if "Generate" in b.label).click().run()
+    assert not at.exception and "min_similarity" not in api.payload
+    at.slider[0].set_value(0.75)
+    next(b for b in at.button if "Generate" in b.label).click().run()
+    assert not at.exception and api.payload["min_similarity"] == 0.75
 
 
 def test_app_ui_example_preset_button_populates_inputs():
@@ -88,6 +103,7 @@ def test_app_ui_renders_structured_advisory_when_evidence_sufficient(api):
     assert not at.exception
     markdown_texts = " ".join([str(m.value) for m in at.markdown])
 
+    assert "min_similarity" not in api.payload and "threshold" not in api.payload
     # Verify the 7 sections are rendered
     assert "1. Possible Issue" in markdown_texts
     assert "2. Evidence-Based Sustainable Practices" in markdown_texts

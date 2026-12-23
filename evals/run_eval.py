@@ -66,14 +66,14 @@ def compute_citation_doc_match(
 
 def _call_local_pipeline(
     item_input: Dict[str, str],
-    threshold: Optional[float],
+    min_similarity: float,
 ) -> Dict[str, Any]:
     result = answer_query(
         query=item_input["query"],
         crop=item_input.get("crop", ""),
         problem=item_input.get("problem", ""),
         preference=item_input.get("preference", ""),
-        threshold=threshold,
+        min_similarity=min_similarity,
     )
     distances = [ev.distance for ev in result.retrieved_evidence]
     return {
@@ -220,6 +220,25 @@ def summarize_results(records: List[Dict[str, Any]]) -> Dict[str, Any]:
     }
 
 
+def evaluation_minimum(mode, api_url, min_similarity=None, threshold=None):
+    """Pin the effective cutoff for all requests and checkpoint comparisons."""
+    if mode != "api":
+        return config.resolve_similarity(min_similarity, threshold)
+    response = requests.get(f"{api_url.rstrip('/')}/readyz", timeout=65)
+    response.raise_for_status()
+    health = response.json()
+    if "min_similarity" in health:
+        floor = config.checked_similarity(health["min_similarity"])
+    else:
+        floor = config.resolve_similarity(threshold=health["default_threshold"])
+    if threshold is None and min_similarity is None:
+        return floor
+    requested = config.resolve_similarity(min_similarity, threshold)
+    if requested < floor:
+        raise ValueError("Use local evaluation to test below the API minimum")
+    return requested
+
+
 def run_evaluation(
     run_name: str,
     dataset_name: str = DEFAULT_DATASET_NAME,
@@ -235,8 +254,12 @@ def run_evaluation(
     report_dir: Optional[Path] = None,
     resume: bool = False,
     interval: float = 0,
+    min_similarity: Optional[float] = None,
 ) -> Dict[str, Any]:
     """Execute evaluation across dataset items, optionally logging to Langfuse."""
+    minimum = evaluation_minimum(mode, api_url, min_similarity, threshold)
+    # Keep the legacy wire format for compatibility with older API deployments.
+    threshold = config.cosine_complement(minimum)
     langfuse = None
     eval_items: List[Any] = []
 
@@ -306,6 +329,8 @@ def run_evaluation(
             "actual_status": out["status"],
             "retrieved_count": out["retrieved_count"],
             "min_distance": out["min_distance"],
+            "max_similarity": (config.cosine_complement(out["min_distance"])
+                               if out["min_distance"] is not None else None),
             "scores": scores,
             "reasons": reasons,
         }
@@ -319,7 +344,7 @@ def run_evaluation(
         with closing(sqlite3.connect(checkpoint)) if resume else nullcontext(None) as db:
             if db is not None:
                 settings = [hashlib.sha256((csv_path or DEFAULT_CSV_PATH).read_bytes()).hexdigest(),
-                            mode, api_url, threshold if threshold is not None else config.SIMILARITY_THRESHOLD,
+                            mode, api_url, {"min_similarity": minimum},
                             skip_deepeval, metric_names, config.LLM_PROVIDER, config.GROQ_MODEL,
                             [os.getenv(k) for k in ("EVAL_JUDGE_PROVIDER", "EVAL_JUDGE_MODEL", "EVAL_SECONDARY_JUDGE_MODEL")]]
                 signature = json.dumps(settings)
@@ -339,7 +364,7 @@ def run_evaluation(
                 out = (
                     _call_api_pipeline(item.input, threshold=threshold, api_url=api_url, api_token=api_token)
                     if mode == "api"
-                    else _call_local_pipeline(item.input, threshold=threshold)
+                    else _call_local_pipeline(item.input, min_similarity=minimum)
                 )
                 record = _score_item(item.id, item.input, item.expected, item.metadata, out)
                 if db is not None:
@@ -354,7 +379,7 @@ def run_evaluation(
             out = (
                 _call_api_pipeline(inp, threshold=threshold, api_url=api_url, api_token=api_token)
                 if mode == "api"
-                else _call_local_pipeline(inp, threshold=threshold)
+                else _call_local_pipeline(inp, min_similarity=minimum)
             )
             out["item_id"] = str(getattr(item, "id", "") or "")
             return out
@@ -405,7 +430,8 @@ def run_evaluation(
         "mode": mode,
         "offline": offline,
         "skip_deepeval": skip_deepeval,
-        "threshold": threshold if threshold is not None else config.SIMILARITY_THRESHOLD,
+        "min_similarity": minimum,
+        "threshold": threshold,
         "summary": summary,
         "items": records,
     }
@@ -425,7 +451,9 @@ def main() -> None:
     parser.add_argument("--dataset", default=DEFAULT_DATASET_NAME, help="Langfuse dataset name")
     parser.add_argument("--csv", type=Path, default=DEFAULT_CSV_PATH, help="CSV path when using --offline")
     parser.add_argument("--mode", choices=["local", "api"], default="api", help="Target local pipeline or FastAPI")
-    parser.add_argument("--threshold", type=float, default=None, help="Optional similarity threshold override")
+    cutoff = parser.add_mutually_exclusive_group()
+    cutoff.add_argument("--min-similarity", type=float, help="Minimum cosine similarity")
+    cutoff.add_argument("--threshold", type=float, help="Legacy maximum cosine distance")
     parser.add_argument("--limit", type=int, default=None, help="Optional max items to evaluate")
     parser.add_argument("--offline", action="store_true", help="Load from CSV and skip Langfuse logging")
     parser.add_argument("--skip-deepeval", action="store_true", help="Run deterministic checks only")
@@ -446,6 +474,7 @@ def main() -> None:
         csv_path=args.csv,
         mode=args.mode,
         threshold=args.threshold,
+        min_similarity=args.min_similarity,
         limit=args.limit,
         offline=args.offline,
         skip_deepeval=args.skip_deepeval,

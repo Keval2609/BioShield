@@ -47,7 +47,7 @@ AI is used to:
 flowchart TD
     Doc[Agricultural Manuals / TXT / PDF] --> Ext[Text Extraction & Cleaning]
     Ext --> Chunk[Semantic Chunking 400-700 words]
-    Chunk --> Emb[sentence-transformers: all-MiniLM-L6-v2]
+    Chunk --> Emb[FastEmbed ONNX: all-MiniLM-L6-v2]
     Emb --> VDB[(Local Chroma or hosted Qdrant)]
 
     User[Streamlit UI] --> API[FastAPI advisory endpoint]
@@ -56,7 +56,7 @@ flowchart TD
     QEmb --> Ret[Similarity Search top_k=4]
     VDB --> Ret
 
-    Ret --> Gate{Sufficient Evidence?\nDistance <= Threshold}
+    Ret --> Gate{Sufficient Evidence?\nSimilarity >= Minimum}
     Gate -- No --> Fallback[Safe Fallback Response\n'No verified evidence, consult KVK']
     Gate -- Yes --> Context[Grounded Agricultural Context]
     Context --> LLM[Local or Cloud LLM\nTemperature = 0.1]
@@ -71,7 +71,7 @@ flowchart TD
 - **User Interface:** Streamlit
 - **Advisory Service:** FastAPI with Redis-compatible rate limiting
 - **Vector Database:** ChromaDB for local development and Qdrant Cloud for hosted retrieval
-- **Embedding Model:** `sentence-transformers/all-MiniLM-L6-v2` (and `FastEmbed` ONNX export for Render deployment)
+- **Embedding Model:** `sentence-transformers/all-MiniLM-L6-v2` via FastEmbed and ONNX Runtime for ingestion and serving
 - **Inference LLM:** Local (Ollama) or Cloud (Groq) Provider
 - **Document Processing:** `pypdf` + custom section-aware chunker
 - **Observability & Evaluation:** Langfuse + DeepEval
@@ -145,7 +145,7 @@ BioShield/
 │   ├── config.py             # Environment and directory configuration
 │   ├── document_catalog.py   # Core vs secondary document registry & metadata
 │   ├── chunking.py           # Section-aware and page-aware chunking
-│   ├── embeddings.py         # Sentence-transformer & FastEmbed embedding wrappers
+│   ├── embeddings.py         # FastEmbed MiniLM ONNX embeddings
 │   ├── retriever.py          # Vector retrieval, scoring & evidence evaluation
 │   ├── qdrant_store.py       # Qdrant Cloud vector store client & search
 │   ├── publish_index.py      # Qdrant collection build, validation & alias swap
@@ -206,6 +206,12 @@ uv sync --locked --extra api --extra ingest --group dev
 source .venv/bin/activate
 ```
 
+The first ingestion or API startup downloads a pinned MiniLM ONNX export from
+Hugging Face. For offline use, set `EMBEDDING_MODEL` to a local directory
+containing the same export as Render, including `model.onnx`, tokenizer files
+and vocabulary. The default `sentence-transformers/all-MiniLM-L6-v2` is a
+model identifier. FastEmbed runs it without PyTorch.
+
 ### Step 3: Configure Environment Variables
 
 Copy `.env.example` to `.env`:
@@ -230,7 +236,8 @@ LLM_PROVIDER=ollama
 
 EMBEDDING_MODEL=sentence-transformers/all-MiniLM-L6-v2
 TOP_K=4
-SIMILARITY_THRESHOLD=0.35
+MIN_COSINE_SIMILARITY=0.65
+HIGH_CONFIDENCE_SIMILARITY=0.72
 ```
 
 ---
@@ -266,14 +273,17 @@ uvicorn src.api:app
 `GET /healthz` checks process liveness. `GET /readyz` reports embedding, index and
 limiter readiness. `POST /v1/advisory` accepts a bearer token and a JSON body
 with a required `query` and optional `crop`, `problem`, `preference` and
-cosine-distance `threshold`. See `/docs` for the response schema. Each credential
+minimum cosine similarity `min_similarity`. Higher values require stronger evidence.
+The legacy `threshold` field still takes maximum cosine distance. Send at most
+one override. Both endpoints reject overrides below the server's similarity
+minimum with HTTP 422. See `/docs` for the response schema. Each credential
 can submit 30 requests in a rolling minute across replicas.
 
 ### Publishing and deploying the hosted index
 
 1. Provision a dedicated Qdrant Cloud database compatible with the locked 1.20 client (the workflow tests against Qdrant 1.20.3). In GitHub Actions secrets, set `QDRANT_URL` and a write-capable `QDRANT_PUBLISH_KEY`. Give Render a separate database-wide read-only key so it can follow the serving alias across collection versions.
 2. Once the workflow is on the default branch, manually run **Publish advisory index** with **publish**. It also runs Mondays at 01:17 UTC (06:47 IST), subject to GitHub scheduling delays. All publish and rollback runs share one concurrency group. The workflow validates a new collection before switching `bioshield_advisory`. Failed candidates stay available for inspection until the next successful publication.
-3. Deploy the [Render blueprint](render.yaml) with the Qdrant read key, Redis URL, Groq settings and advisory bearer token entered in Render. The build runs `sh deploy/render/build.sh` and downloads a pinned MiniLM ONNX export to `embedding-model/`. For a manually configured service, set `EMBEDDING_BACKEND=fastembed` and `EMBEDDING_MODEL=./embedding-model`. The API encodes queries locally with FastEmbed and searches the published Qdrant index. Wait for `/readyz` to return HTTP 200 with the expected indexed count.
+3. Deploy the [Render blueprint](render.yaml) with the Qdrant read key, Redis URL, Groq settings and advisory bearer token entered in Render. The build runs `sh deploy/render/build.sh` and downloads a pinned MiniLM ONNX export to `embedding-model/`. For a manually configured service, set `EMBEDDING_MODEL=./embedding-model`. The API encodes queries locally with FastEmbed and searches the published Qdrant index. Wait for `/readyz` to return HTTP 200 with the expected indexed count.
 4. Before changing the UI URL, send two concurrent authenticated requests to `POST /v1/advisory`. Use “What natural farming practices can help manage sucking pests?” and “Quantum chromodynamics gluon plasma hadronization”. Verify a grounded response with citations and passages for the first and `INSUFFICIENT_EVIDENCE` for the second. Repeat with two simultaneous grounded queries and inspect peak memory in Render Metrics against the instance limit.
 5. Set the HTTPS API URL and matching bearer token in Community Cloud Secrets. Open the deployed UI over HTTPS and verify its readiness sidebar, citations and fallback. To roll back the index, dispatch the same workflow with **rollback**. It swaps the live and previous aliases in one operation. Check readiness and repeat the smoke queries after rollback.
 
@@ -298,7 +308,18 @@ When evidence is sufficient, the output strictly adheres to:
 }
 ```
 
-If evidence distance exceeds `SIMILARITY_THRESHOLD`, the LLM is **not invoked**, immediately returning:
+The default minimum cosine similarity is 0.65. The legacy environment variable
+`SIMILARITY_THRESHOLD` still specifies maximum distance (0.35 by default).
+`MIN_COSINE_SIMILARITY` takes precedence. Both backends use the same comparison.
+Two or more retained passages at or above `HIGH_CONFIDENCE_SIMILARITY` qualify for high confidence.
+
+`/readyz` reports `min_similarity` and legacy distance `default_threshold`.
+Passages include `similarity_score` and legacy `distance`. For evaluations, use
+`--min-similarity` or the legacy distance flag `--threshold`. Use local mode
+to evaluate looser cutoffs. API evaluations pin the server minimum unless a
+stricter override is supplied.
+
+If no passage meets the minimum, the standard advisory pipeline skips generation and returns:
 ```json
 {
   "status": "INSUFFICIENT_EVIDENCE",
@@ -313,7 +334,7 @@ If evidence distance exceeds `SIMILARITY_THRESHOLD`, the LLM is **not invoked**,
 Alongside the single-shot `answer_query` RAG pipeline, [src/agent.py](src/agent.py) provides a bounded two-tool function-calling loop (`agent_loop`):
 
 - **`filter_sources_by_metadata(farming_approach, region, topic)`**: Filters registered manuals in `src/document_catalog.py` to discover target `document_id`s.
-- **`search_knowledge_base(query, preference, document_id)`**: Retrieves threshold-filtered passages (`distance <= SIMILARITY_THRESHOLD`) from ChromaDB/Qdrant, optionally scoped to a `document_id`.
+- **`search_knowledge_base(query, preference, document_id)`**: Retrieves threshold-filtered passages (`similarity >= MIN_COSINE_SIMILARITY`) from ChromaDB/Qdrant, optionally scoped to a `document_id`.
 - **Multi-Provider Normalization**: Both `OllamaProvider` (native `/api/chat` with `tool_name` mapping) and `GroqProvider` (`/v1/chat/completions` with `tool_call_id`) normalize to one canonical `{content, tool_calls}` shape and translate outgoing history symmetrically.
 - **Guardrails**: Tool turns run at `temperature=0.0` with an error boundary feeding malformed JSON/tool errors back into the loop; exhausting `max_steps` forces a final `tools=[]` synthesis call at `LLM_TEMPERATURE`, distinguishing `MAX_STEPS_EXCEEDED` (when evidence was collected) from `INSUFFICIENT_EVIDENCE`, while always overriding `sources` from verified retrieved passages.
 
@@ -345,7 +366,7 @@ The Streamlit UI features:
 - **3 Demo Mode Presets:** One-click buttons to populate inquiries for supported natural farming scenarios (cotton sucking pests, pigeon pea pod borer) or test safe refusal against synthetic chemical requests.
 - **Structured 4-Field Input Form:** Crop, Observed symptom/problem, Farming approach (`Natural farming`, `Organic farming`, `Sustainable/IPM`), and User Question.
 - **7-Section Advisory Presentation:** Possible Issue, Evidence-Based Practices, Why Relevant, Precautions, Sources, Evidence Confidence Badge, and Limitations.
-- **Expandable Retrieved Evidence:** Transparently displays retrieved document titles, page numbers, sections, text passages, and cosine distance scores.
+- **Expandable Retrieved Evidence:** Transparently displays retrieved document titles, page numbers, sections, text passages, and cosine similarity scores.
 - **Responsible AI Sidebar:** Complete overview of safety guardrails and indexed chunk count from API readiness.
 - **Human-Friendly Error Handling:** Explains missing configurations or unreachable endpoints cleanly without dumping raw Python stack traces.
 
@@ -428,7 +449,7 @@ your project, then restart the service. Local pipeline calls use the same settin
 Set `LANGFUSE_TRACING_ENABLED=false` to disable tracing, including during offline tests.
 
 Look for `bioshield-advisory` in your project's traces. Its retrieval observation
-shows candidate pages, distances, and which passages passed the threshold. When
+shows candidate pages, similarities, and which passages passed the threshold. When
 generation runs, the generation observation includes the model, temperature, and
 token counts supplied by the provider. The advisory observation records the final
 status and sources. Set `BIOSHIELD_TRACE_CONTENT=true` only when you want to send

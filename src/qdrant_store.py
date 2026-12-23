@@ -45,7 +45,7 @@ class QdrantRetriever:
             with_payload=True, with_vectors=False,
         ).points
         evidence = [
-            Evidence(point.payload["text"], point.payload["metadata"], 1.0 - point.score)
-            for point in points
+            Evidence(point.payload["text"], point.payload["metadata"], similarity_score=point.score)
+            for point in points if point.score is not None and -1 <= point.score <= 1
         ]
         return RetrievalResult(RetrievalResult(evidence).prioritized())

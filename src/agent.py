@@ -95,12 +95,12 @@ def search_knowledge_base(
     document_id: str = "",
     *,
     retriever: Any,
-    threshold: float,
+    min_similarity: float,
     collected_evidence: List[Evidence],
 ) -> str:
     """Retrieve passages meeting the similarity threshold, optionally scoped to document_id."""
     retrieval_result = retriever.retrieve(query, preference=preference)
-    hits = retrieval_result.filtered(threshold) if retrieval_result else []
+    hits = retrieval_result.filtered(min_similarity) if retrieval_result else []
     if document_id:
         hits = [h for h in hits if h.document_id == document_id]
     if not hits:
@@ -115,7 +115,7 @@ def execute_tool(
     collected_evidence: List[Evidence],
     *,
     retriever: Any,
-    threshold: float,
+    min_similarity: float,
 ) -> str:
     """Dispatch a tool call with an error boundary for invalid arguments or unknown tools."""
     try:
@@ -125,7 +125,7 @@ def execute_tool(
             return search_knowledge_base(
                 **args,
                 retriever=retriever,
-                threshold=threshold,
+                min_similarity=min_similarity,
                 collected_evidence=collected_evidence,
             )
         return f"Tool error: unknown tool '{name}'"
@@ -163,9 +163,10 @@ def agent_loop(
     llm: Optional[Any] = None,
     threshold: Optional[float] = None,
     max_steps: int = 3,
+    *, min_similarity: Optional[float] = None,
 ) -> StructuredAdvisoryResult:
     """Run a bounded two-tool function-calling agent loop with forced final synthesis."""
-    eff_threshold = threshold if threshold is not None else config.SIMILARITY_THRESHOLD
+    minimum = config.resolve_similarity(min_similarity, threshold)
     eff_retriever = retriever if retriever is not None else ChromaRetriever()
     eff_llm = llm if llm is not None else get_llm_provider()
 
@@ -203,7 +204,7 @@ def agent_loop(
                     args,
                     collected_evidence,
                     retriever=eff_retriever,
-                    threshold=eff_threshold,
+                    min_similarity=minimum,
                 )
             messages.append({"role": "tool", "tool_call_id": tc["id"], "content": obs})
 

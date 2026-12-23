@@ -34,6 +34,25 @@ class FakeMockLLM:
         return self.response_text
 
 
+@pytest.mark.parametrize("cutoff", [{"min_similarity": 0.65}, {"threshold": 0.35}])
+def test_weak_evidence_never_reaches_generation(cutoff):
+    llm = FailingLLM()
+    evidence = Evidence("weak", similarity_score=0.64999)
+    result = answer_query("test", FakeRetriever(RetrievalResult([evidence])), llm, **cutoff)
+    assert result.status == "INSUFFICIENT_EVIDENCE"
+    assert not llm.called
+
+
+def test_confidence_uses_inclusive_similarity_boundary(monkeypatch):
+    from src import config
+    from src.rag_pipeline import determine_confidence
+
+    monkeypatch.setattr(config, "HIGH_CONFIDENCE_SIMILARITY", 0.72)
+    exact = Evidence("first", distance=0.28)
+    assert determine_confidence([exact, Evidence("second", similarity_score=0.72)]) == "High"
+    assert determine_confidence([exact, Evidence("second", similarity_score=0.71999)]) == "Medium"
+
+
 def test_pipeline_returns_insufficient_evidence_when_below_threshold():
     llm = FailingLLM()
     result = answer_query(

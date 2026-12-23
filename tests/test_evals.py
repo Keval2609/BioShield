@@ -188,3 +188,20 @@ def test_nvidia_judge_paces_requests():
 
     mock_sleep.assert_called_once()
     assert mock_sleep.call_args[0][0] == pytest.approx(1.6)
+
+
+def test_api_evaluation_pins_server_minimum_and_checks_resume(tmp_path):
+    options = dict(run_name="remote", mode="api", api_url="http://api", offline=True,
+                   skip_deepeval=True, resume=True, limit=1, report_dir=tmp_path)
+    with patch("evals.run_eval.requests.get") as ready, patch("evals.run_eval.requests.post") as post:
+        ready.return_value.json.return_value = {"min_similarity": 0.74}
+        post.return_value.status_code = 200
+        post.return_value.json.return_value = {"status": "INSUFFICIENT_EVIDENCE"}
+        report = run_evaluation(**options)
+        assert report["min_similarity"] == 0.74 and report["threshold"] == 0.26
+        assert post.call_args.kwargs["json"]["threshold"] == 0.26
+        ready.return_value.json.return_value = {"default_threshold": 0.2}
+        with pytest.raises(ValueError, match="Checkpoint configuration changed"):
+            run_evaluation(**options)
+        with pytest.raises(ValueError, match="below the API minimum"):
+            run_evaluation(**options, min_similarity=0.65)

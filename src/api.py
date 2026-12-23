@@ -15,7 +15,7 @@ from uuid import uuid4
 import requests
 from fastapi import Depends, FastAPI, HTTPException, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
 
@@ -54,7 +54,18 @@ class AdvisoryRequest(BaseModel):
     crop: str = ""
     problem: str = ""
     preference: str = ""
-    threshold: float | None = Field(default=None, ge=0, le=2)
+    min_similarity: float | None = Field(default=None, ge=-1, le=1)
+    threshold: float | None = Field(default=None, ge=0, le=2, description="Legacy maximum cosine distance")
+
+    @model_validator(mode="after")
+    def validate_minimum(self):
+        if self.effective_minimum < config.MIN_COSINE_SIMILARITY:
+            raise ValueError("Requested similarity is below the server minimum")
+        return self
+
+    @property
+    def effective_minimum(self) -> float:
+        return config.resolve_similarity(self.min_similarity, self.threshold)
 
 
 class Citation(BaseModel):
@@ -65,6 +76,7 @@ class Citation(BaseModel):
 
 class Passage(BaseModel):
     text: str
+    similarity_score: float
     distance: float
     document_title: str
     page: int
@@ -163,7 +175,8 @@ async def readiness(response: Response):
     return {
         "ready": ready, "indexed_chunks": count, "rate_limiter_ready": ping is True,
         "embedding_ready": model_ready is True, "provider": config.LLM_PROVIDER,
-        "default_threshold": config.SIMILARITY_THRESHOLD,
+        "min_similarity": config.MIN_COSINE_SIMILARITY,
+        "default_threshold": config.cosine_complement(config.MIN_COSINE_SIMILARITY),
         "model": config.GROQ_MODEL if config.LLM_PROVIDER == "groq" else config.OLLAMA_MODEL,
     }
 
@@ -191,7 +204,10 @@ def _to_advisory_response(result) -> AdvisoryResponse:
 def run_advisory(state, body, deadline):
     try:
         provider = _prepare_worker(state, deadline)
-        result = answer_query(**body.model_dump(), retriever=state.retriever, llm=provider)
+        result = answer_query(
+            **body.model_dump(exclude={"threshold", "min_similarity"}),
+            min_similarity=body.effective_minimum, retriever=state.retriever, llm=provider,
+        )
         return _to_advisory_response(result)
     finally:
         state.slots.release()
@@ -206,7 +222,7 @@ def run_agent_advisory(state, body, deadline):
             full_query,
             retriever=state.retriever,
             llm=provider,
-            threshold=body.threshold,
+            min_similarity=body.effective_minimum,
         )
         return _to_advisory_response(result)
     finally:

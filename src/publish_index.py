@@ -55,7 +55,7 @@ def validate(client, collection, chunks):
     for query, expected in smoke_cases:
         for exact in (False, True):
             result = retriever.retrieve(query, exact=exact)
-            if result.has_sufficient_evidence(config.SIMILARITY_THRESHOLD) != expected:
+            if result.has_sufficient_evidence(config.MIN_COSINE_SIMILARITY) != expected:
                 raise ValueError(f"Candidate smoke query failed (exact={exact}): {query}")
 
 

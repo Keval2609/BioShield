@@ -59,6 +59,7 @@ def test_contract_and_readiness(service, monkeypatch):
         index.retrieve.assert_called_with("cotton spots: field question", preference="Natural farming")
         assert result["status"] == "SUCCESS"
         assert result["sources"][0]["page"] == 3
+        assert result["retrieved_evidence"][0]["similarity_score"] == 0.82
         assert result["retrieved_evidence"][0]["distance"] == 0.18
         assert result["retrieved_evidence"][0]["metadata"] == {"page": 3}
         index.indexed_count.return_value = 0
@@ -202,3 +203,18 @@ def test_agent_advisory_endpoint(service, monkeypatch):
         assert body["steps"] == 3
         assert body["sources"] == [{"title": "Gujarat Manual", "page": 18, "section": "Soil"}]
         assert isinstance(provider.transport, InferenceTransport)
+
+
+def test_server_minimum_for_both_advisory_routes(service, monkeypatch):
+    monkeypatch.setattr(api.config, "MIN_COSINE_SIMILARITY", 0.7)
+    with TestClient(api.app) as client:
+        health = client.get("/readyz").json()
+        assert health["min_similarity"] == 0.7 and health["default_threshold"] == 0.3
+        for route in ("/v1/advisory", "/v1/agent-advisory"):
+            for fields in ({"threshold": 2}, {"min_similarity": 0.69},
+                           {"threshold": 0.2, "min_similarity": 0.8}):
+                response = client.post(route, json={"query": "test", **fields},
+                                       headers={"Authorization": "Bearer test-token"})
+                assert response.status_code == 422
+    assert api.AdvisoryRequest(query="test", threshold=0.2).effective_minimum == 0.8
+    assert api.AdvisoryRequest(query="test", min_similarity=0.8).effective_minimum == 0.8
