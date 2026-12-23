@@ -16,6 +16,7 @@ htmlcov/
 venv/
 ENV/
 env/
+.venv_backup/
 
 # Vector database & storage artifacts
 chroma_db/
@@ -36,3 +37,4 @@ docs/
 brag-output/
 .streamlit/secrets.toml
 reports/
+.archify/

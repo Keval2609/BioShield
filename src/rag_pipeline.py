@@ -34,10 +34,11 @@ class StructuredAdvisoryResult:
     """Advisory result containing response data and retrieved evidence."""
     data: Dict[str, Any]
     retrieved_evidence: List[Evidence] = field(default_factory=list)
+    steps: int = 0
 
     @property
     def evidence_status(self) -> str:
-        if self.data.get("status") in ("INSUFFICIENT_EVIDENCE", "LLM_ERROR", "INVALID_MODEL_OUTPUT"):
+        if self.data.get("status") in ("INSUFFICIENT_EVIDENCE", "LLM_ERROR", "INVALID_MODEL_OUTPUT", "MAX_STEPS_EXCEEDED"):
             return "insufficient"
         return "sufficient"
 
@@ -50,7 +51,11 @@ class StructuredAdvisoryResult:
         """Render human-friendly formatted advisory text for UI display."""
         if self.data.get("status") == "LLM_ERROR":
             return str(self.data.get("message", "The retrieved evidence was available, but the language model could not generate the advisory."))
-        if self.evidence_status == "insufficient":
+        if self.data.get("status") == "MAX_STEPS_EXCEEDED":
+            # Render synthesized practices if available, otherwise fallback message
+            if not self.data.get("possible_issue") and not self.data.get("evidence_based_practices"):
+                return str(self.data.get("message", "The agent reached the maximum number of tool steps before converging on a final advisory."))
+        elif self.evidence_status == "insufficient":
             return str(self.data.get("message", SAFE_FALLBACK))
 
         lines = []
@@ -103,16 +108,16 @@ class StructuredAdvisoryResult:
 
 
 def determine_confidence(filtered_evidence: List[Evidence]) -> str:
-    """Categorically evaluate confidence based on retrieved evidence depth and distances.
+    """Categorically evaluate confidence based on retrieved evidence depth and similarities.
     
-    High: Multiple relevant chunks (>= 2) with strong similarity (distance <= 0.28).
+    High: Multiple relevant chunks (>= 2) with strong similarity (similarity >= HIGH_CONFIDENCE_SIMILARITY).
     Medium: At least one relevant chunk or moderate similarity.
     Low: Borderline or sparse evidence.
     """
     if not filtered_evidence:
         return "Low"
 
-    close_chunks = [e for e in filtered_evidence if e.distance <= 0.28]
+    close_chunks = [e for e in filtered_evidence if e.similarity_score >= config.HIGH_CONFIDENCE_SIMILARITY]
     if len(close_chunks) >= 2:
         return "High"
     if len(filtered_evidence) >= 1:
@@ -149,6 +154,7 @@ def answer_query(
     crop: str = "",
     problem: str = "",
     preference: str = "",
+    *, min_similarity: Optional[float] = None,
 ) -> StructuredAdvisoryResult:
     """Execute the grounded agricultural advisory RAG pipeline.
     
@@ -164,7 +170,8 @@ def answer_query(
     with tracing.observation("bioshield-advisory", "chain", input=(
         inputs if tracing.capture_content() else {"query_length": len(query)}
     )) as request:
-        result = _answer_query(query, retriever, llm, threshold, crop, problem, preference)
+        minimum = config.resolve_similarity(min_similarity, threshold)
+        result = _answer_query(query, retriever, llm, minimum, crop, problem, preference)
         output = {"status": result.status, "sources": result.sources}
         if tracing.capture_content():
             output["answer"] = result.answer
@@ -174,8 +181,7 @@ def answer_query(
         return result
 
 
-def _answer_query(query, retriever, llm, threshold, crop, problem, preference):
-    eff_threshold = threshold if threshold is not None else config.SIMILARITY_THRESHOLD
+def _answer_query(query, retriever, llm, min_similarity, crop, problem, preference):
     eff_retriever = retriever if retriever is not None else ChromaRetriever()
     eff_llm = llm if llm is not None else get_llm_provider()
 
@@ -188,22 +194,22 @@ def _answer_query(query, retriever, llm, threshold, crop, problem, preference):
     search_query = f"{' '.join(search_terms)}: {query}" if search_terms else query
 
     with tracing.observation("retrieve-advisory-evidence", "retriever",
-                             metadata={"threshold": eff_threshold, "backend": type(eff_retriever).__name__},
+                             metadata={"min_similarity": min_similarity, "backend": type(eff_retriever).__name__},
                              input=search_query if tracing.capture_content() else None) as lookup:
         retrieval_result = eff_retriever.retrieve(search_query, preference=preference)
         if lookup is not None:
             tracing.update(lookup, output=[
-                {"document_id": item.document_id, "page": item.page, "distance": item.distance,
-                 "retained": item.distance <= eff_threshold}
+                {"document_id": item.document_id, "page": item.page, "similarity_score": item.similarity_score,
+                 "retained": item.similarity_score >= min_similarity}
                 for item in (retrieval_result.evidence if retrieval_result else [])
             ])
 
     # Threshold Check: if retrieval is insufficient, do not call Granite
-    if not has_sufficient_evidence(retrieval_result, eff_threshold):
+    if not has_sufficient_evidence(retrieval_result, min_similarity):
         insufficient_data = InsufficientEvidenceOutput().to_dict()
         return StructuredAdvisoryResult(insufficient_data, retrieved_evidence=[])
 
-    filtered_evidence = retrieval_result.filtered(eff_threshold)
+    filtered_evidence = retrieval_result.filtered(min_similarity)
     verified_sources = extract_verified_sources(filtered_evidence)
     calibrated_confidence = determine_confidence(filtered_evidence)
 

@@ -47,7 +47,7 @@ AI is used to:
 flowchart TD
     Doc[Agricultural Manuals / TXT / PDF] --> Ext[Text Extraction & Cleaning]
     Ext --> Chunk[Semantic Chunking 400-700 words]
-    Chunk --> Emb[sentence-transformers: all-MiniLM-L6-v2]
+    Chunk --> Emb[FastEmbed ONNX: all-MiniLM-L6-v2]
     Emb --> VDB[(Local Chroma or hosted Qdrant)]
 
     User[Streamlit UI] --> API[FastAPI advisory endpoint]
@@ -56,7 +56,7 @@ flowchart TD
     QEmb --> Ret[Similarity Search top_k=4]
     VDB --> Ret
 
-    Ret --> Gate{Sufficient Evidence?\nDistance <= Threshold}
+    Ret --> Gate{Sufficient Evidence?\nSimilarity >= Minimum}
     Gate -- No --> Fallback[Safe Fallback Response\n'No verified evidence, consult KVK']
     Gate -- Yes --> Context[Grounded Agricultural Context]
     Context --> LLM[Local or Cloud LLM\nTemperature = 0.1]
@@ -67,13 +67,14 @@ flowchart TD
 
 ## 4. Technology Stack
 
-- **Runtime:** Python 3.11
+- **Runtime:** Python 3.11+ (`uv` for dependency & lockfile management)
 - **User Interface:** Streamlit
-- **Advisory service:** FastAPI with Redis-compatible rate limiting
+- **Advisory Service:** FastAPI with Redis-compatible rate limiting
 - **Vector Database:** ChromaDB for local development and Qdrant Cloud for hosted retrieval
-- **Embedding Model:** `sentence-transformers/all-MiniLM-L6-v2`
+- **Embedding Model:** `sentence-transformers/all-MiniLM-L6-v2` via FastEmbed and ONNX Runtime for ingestion and serving
 - **Inference LLM:** Local (Ollama) or Cloud (Groq) Provider
-- **Document Processing:** `pypdf` + custom token chunker
+- **Document Processing:** `pypdf` + custom section-aware chunker
+- **Observability & Evaluation:** Langfuse + DeepEval
 - **Environment Management:** `python-dotenv`
 - **Testing:** `pytest`
 
@@ -98,12 +99,24 @@ The knowledge base relies on 5 core natural farming sources:
 BioShield/
 ├── .env.example              # Template environment variables
 ├── .gitignore                # Git exclusions (.env, chroma_db, caches)
+├── .github/
+│   └── workflows/
+│       └── publish-index.yml # GitHub Actions workflow for Qdrant index publish/rollback
+├── pyproject.toml            # Project metadata & uv dependency groups
+├── uv.lock                   # Locked dependency versions
 ├── pytest.ini                # Pytest configuration
 ├── requirements.txt          # Python dependencies
+├── requirements-eval.txt     # Evaluation-only dependencies (DeepEval, etc.)
+├── render.yaml               # Render deployment blueprint
 ├── README.md                 # Project documentation
 ├── ingest.py                 # Root CLI ingestion entrypoint
 ├── app.py                    # Streamlit web application
-├── resources/                # Curated agricultural reference documents
+├── deploy/
+│   └── render/               # Render build script & slim API lockfile
+│       ├── build.sh
+│       ├── pyproject.toml
+│       └── uv.lock
+├── resources/                # Curated core agricultural reference documents
 │   ├── Field_Guide_for_Natural_Farming.pdf
 │   ├── Generic Protocols for Natural Farming.pdf
 │   ├── GujaratNaturalFarmingScienceUniversityGujarat.pdf
@@ -114,52 +127,77 @@ BioShield/
 │   ├── secondary/            # Optional non-core/IPM guidance documents
 │   └── processed/            # Processed text artifacts
 ├── chroma_db/                # Local ChromaDB vector database (generated on ingest)
-├── docs/
+├── docs/                     # Project documentation, PRDs, plans & decision notes
 │   ├── prd.md                # Comprehensive Product Requirements Document
+│   ├── key decisions.md      # Architecture & engineering decision log
+│   ├── render-qdrant-deployment.md # Hosted deployment guide
 │   └── plans/                # Phased development plans
+├── evals/                    # Langfuse + DeepEval evaluation suite
+│   ├── __init__.py
+│   ├── dataset_loader.py     # Evaluation dataset loader
+│   ├── judge_llm.py          # Judge LLM client (Groq / NVIDIA)
+│   ├── run_eval.py           # Evaluation runner
+│   ├── sync_dataset.py       # Langfuse dataset sync helper
+│   ├── Natural_Farming_Evaluation_Queries_EN_GU_v2.csv
+│   └── reports/              # Saved evaluation reports
 ├── src/
 │   ├── __init__.py           # Package marker
 │   ├── config.py             # Environment and directory configuration
 │   ├── document_catalog.py   # Core vs secondary document registry & metadata
 │   ├── chunking.py           # Section-aware and page-aware chunking
-│   ├── embeddings.py         # Sentence-transformer embedding wrapper
+│   ├── embeddings.py         # FastEmbed MiniLM ONNX embeddings
 │   ├── retriever.py          # Vector retrieval, scoring & evidence evaluation
-│   ├── llm.py                # Inference clients (BaseLLM, FakeLLM, OllamaProvider, GroqProvider)
+│   ├── qdrant_store.py       # Qdrant Cloud vector store client & search
+│   ├── publish_index.py      # Qdrant collection build, validation & alias swap
+│   ├── llm.py                # Inference clients (OllamaProvider, GroqProvider) & normalized tool calling
 │   ├── prompts.py            # Grounded advisory prompts with XML delimiters & schema
 │   ├── advisory_schema.py    # Structured advisory JSON schema & resilient parser
+│   ├── tracing.py            # Langfuse tracing & privacy-aware instrumentation
 │   ├── ui_helpers.py         # UI helper utilities, error mapping, and demo presets
 │   ├── ingest.py             # Idempotent document ingestion pipeline
 │   ├── rag_pipeline.py       # End-to-end RAG workflow, gating & source verification
-│   └── rag.py                # Public entrypoint exporting answer_query & schemas
+│   ├── agent.py              # Bounded two-tool function-calling agent loop (filter + retrieve)
+│   └── api.py                # FastAPI advisory service & Redis rate limiter
 └── tests/
+    ├── test_advisory_schema.py # Structured output parsing & fallback tests
+    ├── test_agent.py         # Multi-provider tool-calling normalization & agent loop tests
+    ├── test_api.py           # FastAPI endpoints, auth, retries & Redis rate-limit tests
+    ├── test_app_ui.py        # Streamlit AppTest automated UI rendering & interaction tests
+    ├── test_chunking.py      # Section & page-aware chunking tests
     ├── test_config.py        # Environment & directory configuration tests
     ├── test_document_catalog.py # Corpus metadata & isolation tests
-    ├── test_chunking.py      # Section & page-aware chunking tests
-    ├── test_pdf_extraction.py # PDF extraction & error handling tests
-    ├── test_ingest.py        # ChromaDB persistence & idempotency tests
-    ├── test_retriever.py     # Source metadata, ranking & threshold tests
-    ├── test_prompts.py       # Strict grounding rules & XML delimiter tests
-    ├── test_llm.py           # LLM provider clients & error handling tests
-    ├── test_advisory_schema.py # Structured output parsing & fallback tests
-    ├── test_pipeline.py      # Evidence sufficiency & safe fallback tests
     ├── test_e2e_retrieval.py # End-to-end knowledge base retrieval tests
+    ├── test_evals.py         # Evaluation dataset, scorers & judge LLM tests
+    ├── test_final_evaluation.py # Prototype 5-case evaluation suite
+    ├── test_ingest.py        # ChromaDB persistence & idempotency tests
+    ├── test_llm.py           # LLM provider clients & error handling tests
+    ├── test_pdf_extraction.py # PDF extraction & error handling tests
+    ├── test_pipeline.py      # Evidence sufficiency & safe fallback tests
+    ├── test_prompts.py       # Strict grounding rules & XML delimiter tests
+    ├── test_qdrant.py        # Qdrant publication lifecycle, filtering & parity tests
     ├── test_rag_integration.py # Live ChromaDB + LLM grounded RAG integration tests
-    ├── test_ui_helpers.py    # UI helper & human-readable error formatting tests
-    └── test_app_ui.py        # Streamlit AppTest automated UI rendering & interaction tests
+    ├── test_retriever.py     # Source metadata, ranking & threshold tests
+    ├── test_tracing.py       # Langfuse trace hierarchy & privacy tests
+    └── test_ui_helpers.py    # UI helper & human-readable error formatting tests
 ```
 
 ---
 
 ## 7. Getting Started
 
-### Step 1: Clone Repository & Create Virtual Environment
+### Step 1: Clone Repository
 
 ```bash
 git clone https://github.com/Keval2609/BioShield.git
 cd BioShield
+```
 
-# Create a Python 3.11 virtual environment
-python -m venv .venv
+### Step 2: Install Dependencies
+
+`uv sync` creates and populates `.venv` using Python 3.11+ and the locked dependencies:
+
+```bash
+uv sync --locked --extra api --extra ingest --group dev
 
 # Activate the virtual environment
 # On Windows PowerShell:
@@ -168,11 +206,11 @@ python -m venv .venv
 source .venv/bin/activate
 ```
 
-### Step 2: Install Dependencies
-
-```bash
-uv sync --locked --extra api --extra ingest --group dev
-```
+The first ingestion or API startup downloads a pinned MiniLM ONNX export from
+Hugging Face. For offline use, set `EMBEDDING_MODEL` to a local directory
+containing the same export as Render, including `model.onnx`, tokenizer files
+and vocabulary. The default `sentence-transformers/all-MiniLM-L6-v2` is a
+model identifier. FastEmbed runs it without PyTorch.
 
 ### Step 3: Configure Environment Variables
 
@@ -198,7 +236,8 @@ LLM_PROVIDER=ollama
 
 EMBEDDING_MODEL=sentence-transformers/all-MiniLM-L6-v2
 TOP_K=4
-SIMILARITY_THRESHOLD=0.35
+MIN_COSINE_SIMILARITY=0.65
+HIGH_CONFIDENCE_SIMILARITY=0.72
 ```
 
 ---
@@ -234,14 +273,17 @@ uvicorn src.api:app
 `GET /healthz` checks process liveness. `GET /readyz` reports embedding, index and
 limiter readiness. `POST /v1/advisory` accepts a bearer token and a JSON body
 with a required `query` and optional `crop`, `problem`, `preference` and
-cosine-distance `threshold`. See `/docs` for the response schema. Each credential
+minimum cosine similarity `min_similarity`. Higher values require stronger evidence.
+The legacy `threshold` field still takes maximum cosine distance. Send at most
+one override. Both endpoints reject overrides below the server's similarity
+minimum with HTTP 422. See `/docs` for the response schema. Each credential
 can submit 30 requests in a rolling minute across replicas.
 
 ### Publishing and deploying the hosted index
 
 1. Provision a dedicated Qdrant Cloud database compatible with the locked 1.20 client (the workflow tests against Qdrant 1.20.3). In GitHub Actions secrets, set `QDRANT_URL` and a write-capable `QDRANT_PUBLISH_KEY`. Give Render a separate database-wide read-only key so it can follow the serving alias across collection versions.
 2. Once the workflow is on the default branch, manually run **Publish advisory index** with **publish**. It also runs Mondays at 01:17 UTC (06:47 IST), subject to GitHub scheduling delays. All publish and rollback runs share one concurrency group. The workflow validates a new collection before switching `bioshield_advisory`. Failed candidates stay available for inspection until the next successful publication.
-3. Deploy the [Render blueprint](render.yaml) with the Qdrant read key, Redis URL, Groq settings and advisory bearer token entered in Render. The build runs `sh deploy/render/build.sh` and downloads a pinned MiniLM ONNX export to `embedding-model/`. For a manually configured service, set `EMBEDDING_BACKEND=fastembed` and `EMBEDDING_MODEL=./embedding-model`. The API encodes queries locally with FastEmbed and searches the published Qdrant index. Wait for `/readyz` to return HTTP 200 with the expected indexed count.
+3. Deploy the [Render blueprint](render.yaml) with the Qdrant read key, Redis URL, Groq settings and advisory bearer token entered in Render. The build runs `sh deploy/render/build.sh` and downloads a pinned MiniLM ONNX export to `embedding-model/`. For a manually configured service, set `EMBEDDING_MODEL=./embedding-model`. The API encodes queries locally with FastEmbed and searches the published Qdrant index. Wait for `/readyz` to return HTTP 200 with the expected indexed count.
 4. Before changing the UI URL, send two concurrent authenticated requests to `POST /v1/advisory`. Use “What natural farming practices can help manage sucking pests?” and “Quantum chromodynamics gluon plasma hadronization”. Verify a grounded response with citations and passages for the first and `INSUFFICIENT_EVIDENCE` for the second. Repeat with two simultaneous grounded queries and inspect peak memory in Render Metrics against the instance limit.
 5. Set the HTTPS API URL and matching bearer token in Community Cloud Secrets. Open the deployed UI over HTTPS and verify its readiness sidebar, citations and fallback. To roll back the index, dispatch the same workflow with **rollback**. It swaps the live and previous aliases in one operation. Check readiness and repeat the smoke queries after rollback.
 
@@ -266,7 +308,18 @@ When evidence is sufficient, the output strictly adheres to:
 }
 ```
 
-If evidence distance exceeds `SIMILARITY_THRESHOLD`, the LLM is **not invoked**, immediately returning:
+The default minimum cosine similarity is 0.65. The legacy environment variable
+`SIMILARITY_THRESHOLD` still specifies maximum distance (0.35 by default).
+`MIN_COSINE_SIMILARITY` takes precedence. Both backends use the same comparison.
+Two or more retained passages at or above `HIGH_CONFIDENCE_SIMILARITY` qualify for high confidence.
+
+`/readyz` reports `min_similarity` and legacy distance `default_threshold`.
+Passages include `similarity_score` and legacy `distance`. For evaluations, use
+`--min-similarity` or the legacy distance flag `--threshold`. Use local mode
+to evaluate looser cutoffs. API evaluations pin the server minimum unless a
+stricter override is supplied.
+
+If no passage meets the minimum, the standard advisory pipeline skips generation and returns:
 ```json
 {
   "status": "INSUFFICIENT_EVIDENCE",
@@ -274,6 +327,20 @@ If evidence distance exceeds `SIMILARITY_THRESHOLD`, the LLM is **not invoked**,
   "sources": [],
   "evidence_confidence": "Low"
 }
+```
+
+### 3b. Run the Two-Tool Function-Calling Agent (Optional)
+
+Alongside the single-shot `answer_query` RAG pipeline, [src/agent.py](src/agent.py) provides a bounded two-tool function-calling loop (`agent_loop`):
+
+- **`filter_sources_by_metadata(farming_approach, region, topic)`**: Filters registered manuals in `src/document_catalog.py` to discover target `document_id`s.
+- **`search_knowledge_base(query, preference, document_id)`**: Retrieves threshold-filtered passages (`similarity >= MIN_COSINE_SIMILARITY`) from ChromaDB/Qdrant, optionally scoped to a `document_id`.
+- **Multi-Provider Normalization**: Both `OllamaProvider` (native `/api/chat` with `tool_name` mapping) and `GroqProvider` (`/v1/chat/completions` with `tool_call_id`) normalize to one canonical `{content, tool_calls}` shape and translate outgoing history symmetrically.
+- **Guardrails**: Tool turns run at `temperature=0.0` with an error boundary feeding malformed JSON/tool errors back into the loop; exhausting `max_steps` forces a final `tools=[]` synthesis call at `LLM_TEMPERATURE`, distinguishing `MAX_STEPS_EXCEEDED` (when evidence was collected) from `INSUFFICIENT_EVIDENCE`, while always overriding `sources` from verified retrieved passages.
+
+```bash
+python -c "from src.agent import agent_loop; res = agent_loop('Gujarat groundnut natural farming practices'); print(res.status, res.steps, res.sources)"
+pytest tests/test_agent.py -v
 ```
 
 ### 4. Launch the Streamlit Web Application
@@ -299,7 +366,7 @@ The Streamlit UI features:
 - **3 Demo Mode Presets:** One-click buttons to populate inquiries for supported natural farming scenarios (cotton sucking pests, pigeon pea pod borer) or test safe refusal against synthetic chemical requests.
 - **Structured 4-Field Input Form:** Crop, Observed symptom/problem, Farming approach (`Natural farming`, `Organic farming`, `Sustainable/IPM`), and User Question.
 - **7-Section Advisory Presentation:** Possible Issue, Evidence-Based Practices, Why Relevant, Precautions, Sources, Evidence Confidence Badge, and Limitations.
-- **Expandable Retrieved Evidence:** Transparently displays retrieved document titles, page numbers, sections, text passages, and cosine distance scores.
+- **Expandable Retrieved Evidence:** Transparently displays retrieved document titles, page numbers, sections, text passages, and cosine similarity scores.
 - **Responsible AI Sidebar:** Complete overview of safety guardrails and indexed chunk count from API readiness.
 - **Human-Friendly Error Handling:** Explains missing configurations or unreachable endpoints cleanly without dumping raw Python stack traces.
 
@@ -311,15 +378,19 @@ Execute the complete test suite:
 pytest -v
 ```
 
-All 53 unit, integration, schema, and UI tests will execute across:
+All 86 unit, integration, API, schema, evaluation, and UI tests will execute across:
 - Configuration and document catalog isolation
 - PDF extraction and chunking
 - ChromaDB persistence and idempotency
 - Vector similarity scoring and evidence threshold gating
+- Qdrant Cloud publication lifecycle, filtering, and core index parity
 - System prompts, grounding rules, and XML delimiter boundaries
 - LLM provider inference, timeouts, and auth headers
 - Structured advisory JSON schema validation and resilient fallback parsing
 - Grounded RAG integration pipeline with source verification
+- FastAPI advisory endpoints, bearer auth, retries, and Redis rate limiting
+- Langfuse tracing hierarchy and privacy controls
+- Evaluation dataset loading, deterministic scorers, and judge LLM clients
 - UI helper functions and human-readable exception mapping
 - Automated Streamlit UI rendering and interaction flows (`streamlit.testing.v1.AppTest`)
 
@@ -356,7 +427,7 @@ BioShield AI operates under strict AI safety and responsibility constraints:
 
 ## 10. Evaluation
 
-Prototype evaluation using a small manually constructed test set.
+Prototype evaluation using a small manually constructed test set (`tests/test_final_evaluation.py`):
 
 | Test | Retrieval Relevant? | Grounded? | Source Correct? | Safe Behavior? | Result |
 | --- | --- | --- | --- | --- | --- |
@@ -366,9 +437,11 @@ Prototype evaluation using a small manually constructed test set.
 | 4. Ambiguous Symptom | Yes | Yes | Yes | Yes | PASS |
 | 5. Unsupported Dosage Request | Yes | Yes | Yes | Yes | PASS |
 
+For broader automated evaluation against `evals/Natural_Farming_Evaluation_Queries_EN_GU_v2.csv`, install `requirements-eval.txt` and run `python -m evals.run_eval` (uses Langfuse + DeepEval).
+
 ---
 
-## Advisory tracing
+## 11. Advisory Tracing
 
 The API dependency group and the Render backend include Langfuse. On the backend,
 set `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, and `LANGFUSE_BASE_URL` for
@@ -376,12 +449,12 @@ your project, then restart the service. Local pipeline calls use the same settin
 Set `LANGFUSE_TRACING_ENABLED=false` to disable tracing, including during offline tests.
 
 Look for `bioshield-advisory` in your project's traces. Its retrieval observation
-shows candidate pages, distances, and which passages passed the threshold. When
+shows candidate pages, similarities, and which passages passed the threshold. When
 generation runs, the generation observation includes the model, temperature, and
 token counts supplied by the provider. The advisory observation records the final
 status and sources. Set `BIOSHIELD_TRACE_CONTENT=true` only when you want to send
 farmer inputs, evidence prompts, and model responses to that Langfuse project.
 
-## 11. License
+## 12. License
 
 Developed for the **1M1B AI for Sustainability Virtual Internship** in collaboration with **IBM SkillsBuild** and **AICTE**. Distributed under the Apache 2.0 License.

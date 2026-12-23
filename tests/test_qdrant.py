@@ -57,6 +57,7 @@ def test_filter_applied_before_top_k(monkeypatch):
     retriever = QdrantRetriever(client, "test")
     natural = retriever.retrieve("query", top_k=1).evidence[0]
     assert natural.text == "natural_farming"
+    assert natural.similarity_score == pytest.approx(.8)
     assert natural.distance == pytest.approx(.2)
     assert retriever.retrieve("query", top_k=1, preference="conventional").evidence[0].text == "conventional"
 
@@ -72,7 +73,7 @@ def test_cosine_gate_near_cutoff(monkeypatch):
     retriever = QdrantRetriever(client, "edge")
     for exact in (False, True):
         result = retriever.retrieve("query", preference="conventional", exact=exact)
-        assert [item.page for item in result.filtered(.35)] == [1]
+        assert [item.page for item in result.filtered(.65)] == [1]
 
 
 def test_core_index_parity(tmp_path):
@@ -91,12 +92,12 @@ def test_core_index_parity(tmp_path):
     assert retriever.indexed_count() == chroma.indexed_count()
     for query in (publisher.SMOKE_QUERY, "Cotton: How to manage bollworms and aphids using botanical extracts in Cotton?",
                   "Quantum chromodynamics gluon plasma hadronization"):
-        reference = chroma.retrieve(query).filtered(.35)
+        reference = chroma.retrieve(query).filtered(.65)
         normal = retriever.retrieve(query)
         exact = retriever.retrieve(query, exact=True)
         distances = {mode: [e.distance for e in result.evidence]
                      for mode, result in (("normal", normal), ("exact", exact))}
         for result in (exact, normal):
-            evidence = result.filtered(.35)
+            evidence = result.filtered(.65)
             assert bool(reference) == bool(evidence), (query, distances)
             assert extract_verified_sources(reference) == extract_verified_sources(evidence), (query, distances)

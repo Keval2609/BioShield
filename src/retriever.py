@@ -7,12 +7,27 @@ from src import config
 from src.embeddings import embed_query
 
 
-@dataclass
+@dataclass(init=False)
 class Evidence:
-    """Represents a single retrieved evidence passage with source metadata and distance."""
+    """A passage scored by raw cosine similarity, with legacy distance access."""
     text: str
-    metadata: Dict[str, Any] = field(default_factory=dict)
-    distance: float = 0.0
+    metadata: Dict[str, Any]
+    similarity_score: float
+
+    def __init__(self, text, metadata=None, distance=None, *, similarity_score=None):
+        if distance is None and similarity_score is None:
+            raise ValueError("Evidence requires a score")
+        self.text = text
+        self.metadata = metadata if metadata is not None else {}
+        if distance is not None:
+            if similarity_score is not None:
+                raise ValueError("Specify only one evidence score")
+            similarity_score = config.cosine_complement(distance)
+        self.similarity_score = config.checked_similarity(similarity_score)
+
+    @property
+    def distance(self) -> float:
+        return config.cosine_complement(self.similarity_score)
 
     @property
     def document_id(self) -> str:
@@ -53,28 +68,23 @@ class Evidence:
     def topic(self) -> str:
         return str(self.metadata.get("topic", ""))
 
-    @property
-    def similarity_score(self) -> float:
-        """Normalized similarity score derived from cosine distance (1.0 - distance)."""
-        return round(max(0.0, 1.0 - self.distance), 4)
-
 
 @dataclass
 class RetrievalResult:
     """Holds a collection of retrieved evidence items with filtering and priority ranking."""
     evidence: List[Evidence] = field(default_factory=list)
 
-    def filtered(self, threshold: float) -> List[Evidence]:
-        """Filter evidence items where distance is less than or equal to threshold."""
-        return [item for item in self.evidence if item.distance <= threshold]
+    def filtered(self, min_similarity: float) -> List[Evidence]:
+        """Filter evidence items where similarity meets the minimum."""
+        return [item for item in self.evidence if item.similarity_score >= min_similarity]
 
-    def has_sufficient_evidence(self, threshold: float) -> bool:
-        """Check if at least one evidence item satisfies the similarity threshold."""
-        return len(self.filtered(threshold)) > 0
+    def has_sufficient_evidence(self, min_similarity: float) -> bool:
+        """Check if at least one evidence item satisfies the similarity cutoff."""
+        return len(self.filtered(min_similarity)) > 0
 
-    def get_status(self, threshold: float) -> str:
+    def get_status(self, min_similarity: float) -> str:
         """Return status string: 'SUFFICIENT' or 'INSUFFICIENT_EVIDENCE'."""
-        return "SUFFICIENT" if self.has_sufficient_evidence(threshold) else "INSUFFICIENT_EVIDENCE"
+        return "SUFFICIENT" if self.has_sufficient_evidence(min_similarity) else "INSUFFICIENT_EVIDENCE"
 
     def prioritized(self) -> List[Evidence]:
         """Sort evidence items giving priority to natural farming practices over conventional/IPM."""
@@ -96,13 +106,13 @@ class RetrievalResult:
             elif "organic" in topic or "ipm" in topic:
                 topic_score = 6
                 
-            return (approach_score, topic_score, e.distance)
+            return (approach_score, topic_score, -e.similarity_score)
             
         return sorted(self.evidence, key=rank)
 
-    def get_sources(self, threshold: Optional[float] = None) -> List[Dict[str, Any]]:
+    def get_sources(self, min_similarity: Optional[float] = None) -> List[Dict[str, Any]]:
         """Return unique source citations for the evidence."""
-        items = self.filtered(threshold) if threshold is not None else self.evidence
+        items = self.filtered(min_similarity) if min_similarity is not None else self.evidence
         seen = set()
         sources = []
         for item in items:
@@ -120,11 +130,11 @@ class RetrievalResult:
         return sources
 
 
-def has_sufficient_evidence(result: RetrievalResult, threshold: float) -> bool:
-    """Determine whether the retrieval result contains at least one evidence item meeting the threshold."""
+def has_sufficient_evidence(result: RetrievalResult, min_similarity: float) -> bool:
+    """Determine whether the retrieval result contains at least one evidence item meeting the min_similarity."""
     if not result or not result.evidence:
         return False
-    return result.has_sufficient_evidence(threshold)
+    return result.has_sufficient_evidence(min_similarity)
 
 
 class ChromaRetriever:
@@ -190,8 +200,12 @@ class ChromaRetriever:
 
             for i, doc in enumerate(docs):
                 meta = metas[i] if i < len(metas) and metas[i] is not None else {}
-                dist = dists[i] if i < len(dists) and dists[i] is not None else 0.0
-                
+                if not dists or i >= len(dists):
+                    continue
+                dist = dists[i]
+                if isinstance(dist, bool) or not isinstance(dist, (float, int)) or not 0 <= dist <= 2:
+                    continue
+
                 ev = Evidence(text=doc, metadata=meta, distance=dist)
                 
                 # Strict scope filtering: prevent conventional evidence from becoming natural-farming advice

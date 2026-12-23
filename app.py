@@ -126,10 +126,10 @@ with st.sidebar:
         api_token = st.secrets.get("ADVISORY_API_TOKEN", "")
     except FileNotFoundError:
         api_url = api_token = ""
-    default_threshold = 0.35
+    default_similarity = None
     try:
         health = api_request(api_url, "/readyz")
-        default_threshold = health.get("default_threshold", default_threshold)
+        default_similarity = health.get("min_similarity")
         if health["ready"]:
             st.success(f"Knowledge base: {health['indexed_chunks']} chunks indexed")
         else:
@@ -226,14 +226,16 @@ with st.form("inquiry_form"):
             key="problem_field",
             placeholder="e.g. Small insects appearing under the leaves, leaf curl",
         )
-        threshold_input = st.slider(
-            "🎯 Retrieval Similarity Threshold (Cosine Distance):",
-            min_value=min(0.15, default_threshold),
-            max_value=max(0.60, default_threshold),
-            value=default_threshold,
-            step=0.05,
-            help="Queries with nearest evidence distance above this threshold will safely refuse to answer.",
-        )
+        minimum = default_similarity
+        if default_similarity is not None and default_similarity < 1.0:
+            minimum = st.slider(
+                "Minimum cosine similarity",
+                min_value=float(default_similarity),
+                max_value=1.0,
+                value=float(default_similarity),
+                step=0.01,
+                help="Higher values require a closer match and may lead to more refusals.",
+            )
 
     question_input = st.text_area(
         "❓ User question:",
@@ -263,7 +265,7 @@ if submitted:
                     "crop": crop_input.strip(),
                     "problem": problem_input.strip(),
                     "preference": approach_input,
-                    "threshold": threshold_input,
+                    **({"min_similarity": minimum} if minimum != default_similarity else {}),
                 })
 
                 st.markdown("## 📋 Advisory Results")
@@ -343,7 +345,10 @@ if submitted:
                     with st.expander(f"📑 Retrieved Evidence ({len(passages)} chunks analyzed)"):
                         st.caption("Passages used to ground this advisory:")
                         for idx, ev in enumerate(passages, start=1):
-                            st.markdown(f"**Evidence Chunk #{idx}** (Cosine Distance: `{ev['distance']:.4f}`)")
+                            similarity = ev.get("similarity_score")
+                            if similarity is None:
+                                similarity = 1 - ev["distance"]
+                            st.markdown(f"**Evidence Chunk #{idx}** (Cosine similarity: `{similarity:.4f}`)")
                             st.markdown(f"- **Document:** {ev['document_title']}")
                             st.markdown(f"- **Page:** {ev['page']} | **Section:** {ev['section']}")
                             st.text(ev["text"])
